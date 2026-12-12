@@ -627,6 +627,11 @@ def handle_webhook(gateway_code, payload, headers):
     return result
 
 
+def _donation_exists(reference):
+    from apps.donations.models import Donation
+    return bool(reference) and Donation.objects.filter(payment_reference=reference).exists()
+
+
 def _dispatch_webhook_event(gateway, event):
     """The actual per-event-type handling handle_webhook() wraps with
     delivery dedup - split out so a WebhookEvent row always gets a final
@@ -640,11 +645,19 @@ def _dispatch_webhook_event(gateway, event):
             event.donation_reference, real_reference,
             paid_amount=event.paid_amount, paid_currency=event.paid_currency,
         )
-        return donation is not None
+        if donation is not None:
+            return True
+        # Nothing to do for a donation that exists but is already settled
+        # (PAID via the success page or sweep, REFUNDED, or held for review):
+        # acknowledge so the gateway doesn't keep retrying. Only a reference
+        # we don't know is a rejected webhook.
+        return _donation_exists(event.donation_reference)
 
     if event.type == GatewayEventType.DONATION_FAILED:
         from services.donation_service import fail_donation_by_reference
-        return bool(event.donation_reference) and fail_donation_by_reference(event.donation_reference)
+        if not event.donation_reference:
+            return False
+        return fail_donation_by_reference(event.donation_reference) or _donation_exists(event.donation_reference)
 
     if event.type == GatewayEventType.PAYOUT_SUCCEEDED:
         from apps.payments.models import Payout
