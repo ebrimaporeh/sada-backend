@@ -11,8 +11,19 @@ heuristic - genuinely compressed photos land well under this; a raw
 camera photo or a source PNG sit far above it.
 """
 import io
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
+from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
+
+from apps.core.validators import validate_image_size
+from utils.validators import validate_image_file
+
+# Decode limits. Pillow only warns at MAX_IMAGE_PIXELS (errors at 2x), so the
+# pixel cap is also checked explicitly from the header, before any decode.
+MAX_IMAGE_PIXELS = 40_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+ALLOWED_IMAGE_FORMATS = ('JPEG', 'PNG', 'WEBP')
+MAX_FILES_PER_REQUEST = 10
 
 # (max_dimension, quality-if-recompressing) per upload purpose. Avatars get
 # a larger dimension and higher quality than other "utility" images
@@ -35,6 +46,28 @@ DEFAULT_PROFILE = 'campaign_gallery'
 # A well-compressed WebP/JPEG photo typically lands well under this; a raw
 # unprocessed upload sits far above it.
 ALREADY_COMPRESSED_BYTES_PER_MEGAPIXEL = 300_000
+
+
+def check_file_count(files) -> None:
+    if files and len(files) > MAX_FILES_PER_REQUEST:
+        raise ValidationError(f'You can upload at most {MAX_FILES_PER_REQUEST} images at a time.')
+
+
+def open_validated_image(uploaded_file) -> Image.Image:
+    """Size/type checks first, then a format-whitelisted, pixel-capped decode.
+    Every upload path goes through here; anything unreadable is a 400, not a 500."""
+    validate_image_size(uploaded_file)
+    validate_image_file(uploaded_file)
+    try:
+        image = Image.open(uploaded_file, formats=ALLOWED_IMAGE_FORMATS)
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValidationError('Image dimensions are too large.')
+        image.load()
+    except ValidationError:
+        raise
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError, SyntaxError):
+        raise ValidationError('Unsupported or corrupted image. Use a JPEG, PNG or WebP file.')
+    return image
 
 
 def _megapixels(image: Image.Image) -> float:
@@ -60,7 +93,7 @@ def process_image(uploaded_file, profile: str = DEFAULT_PROFILE) -> ContentFile:
     frontend compression step had run.
     """
     settings_ = PROFILES.get(profile, PROFILES[DEFAULT_PROFILE])
-    image = Image.open(uploaded_file)
+    image = open_validated_image(uploaded_file)
     already_compressed = _is_already_compressed(uploaded_file, image)
 
     if image.mode not in ('RGB', 'RGBA'):

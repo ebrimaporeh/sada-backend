@@ -63,7 +63,8 @@ def process_logo_image(uploaded_file, transparent_padding: bool) -> ContentFile:
     keep its own solid backing (padding is filled with its background
     color, so it still reads as "on a card" rather than floating).
     """
-    image = Image.open(uploaded_file)
+    from services.image_compression import open_validated_image
+    image = open_validated_image(uploaded_file)
     bbox, background_color = _detect_bbox_and_background(image)
     trimmed = image.convert('RGBA').crop(bbox)
 
