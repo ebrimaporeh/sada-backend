@@ -140,22 +140,25 @@ class PrivateStorageWiringTest(TestCase):
 
     SCRIPT = (
         "import django; django.setup()\n"
-        "from apps.users.models import IdentityVerification\n"
+        "from apps.users.models import IdentityVerification, OrganizationVerification\n"
         "from utils.storage import VerificationDocumentStorage\n"
-        "for name in ('id_photo_front', 'id_photo_back'):\n"
-        "    storage = IdentityVerification._meta.get_field(name).storage\n"
+        "fields = [(IdentityVerification, n) for n in ('id_photo_front', 'id_photo_back')]\n"
+        "fields += [(OrganizationVerification, n) for n in ('registration_document', 'organization_photo')]\n"
+        "for model, name in fields:\n"
+        "    storage = model._meta.get_field(name).storage\n"
         "    assert isinstance(storage, VerificationDocumentStorage), (name, storage)\n"
         "    assert storage.bucket_name == 'verification-documents'\n"
         "    url = storage.url('verifications/u/front_1.jpg')\n"
-        "    import re, time\n"
-        "    assert 'Signature=' in url, url\n"
-        "    expires = int(re.search(r'Expires=(\\d+)', url).group(1))\n"
-        "    assert 240 <= expires - time.time() <= 310, expires - time.time()\n"
+        "    import re\n"
+        "    assert 'X-Amz-Algorithm=AWS4-HMAC-SHA256' in url, url\n"
+        "    assert 'X-Amz-Signature=' in url and 'X-Amz-Credential=' in url, url\n"
+        "    assert 'X-Amz-Expires=300' in url, url\n"
+        "    assert 'AWSAccessKeyId' not in url, url  # SigV2 -- Supabase answers 403\n"
         "    assert '/object/public/' not in url, url\n"
         "print('OK')\n"
     )
 
-    def test_both_photo_fields_use_the_private_bucket_with_presigned_urls(self):
+    def test_every_verification_file_field_uses_the_private_bucket_with_sigv4_presigned_urls(self):
         result = run_py(self.SCRIPT, **STORAGE_ENV)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('OK', result.stdout)

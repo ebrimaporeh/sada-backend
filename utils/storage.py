@@ -32,11 +32,18 @@ class VerificationDocumentStorage(S3Storage):
     difference from the public bucket's behavior: no permanent public-read
     URL path is ever built, and every `.url` call instead asks S3
     (Supabase's S3-compatible endpoint) for a presigned GET URL that
-    expires in `querystring_expire` seconds. Never cache/store the result
+    expires in `querystring_expire` seconds (SigV4: X-Amz-Algorithm=AWS4-HMAC-SHA256). Never cache/store the result
     of `.url` -- call it fresh at request time, every time.
     """
     custom_domain = None
     querystring_auth = True
+    # Supabase's S3 endpoint only accepts Signature Version 4. boto3's default
+    # for presigned GETs is SigV2 (AWSAccessKeyId/Signature/Expires query
+    # params), which Supabase rejects with a 403 -- so the link would sign
+    # fine locally and never open. Pinned on this class rather than via the
+    # global AWS_S3_SIGNATURE_VERSION so the public media bucket's behaviour
+    # (unsigned public URLs, uploads) is untouched.
+    signature_version = 's3v4'
     querystring_expire = 300  # 5 minutes
     file_overwrite = True
     default_acl = None
