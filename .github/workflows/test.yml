@@ -8,7 +8,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     # Disposable Postgres for this job only -- torn down when the job ends,
     # never touches the real Supabase database. Version chosen to match
