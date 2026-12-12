@@ -1,4 +1,4 @@
-"""Set/clear the HttpOnly auth cookies (cookie-auth migration, Stage 1).
+"""Set/clear the HttpOnly auth cookies (cookie-auth migration).
 
 All helpers read settings at call time and are only called when
 settings.AUTH_COOKIES_ENABLED is on. Cookies are host-only: no Domain.
@@ -8,6 +8,12 @@ from django.conf import settings
 
 def cookies_enabled() -> bool:
     return bool(settings.AUTH_COOKIES_ENABLED)
+
+
+def body_tokens(tokens: dict) -> dict:
+    """The `{'tokens': ...}` fragment for a response body: empty in cookie
+    mode (the cookies carry the session), so scripts can't read tokens."""
+    return {} if cookies_enabled() else {'tokens': tokens}
 
 
 def _attrs(path: str) -> dict:

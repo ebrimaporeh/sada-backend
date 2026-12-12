@@ -46,11 +46,12 @@ class CookieAttributeTests(CookieTestBase):
         self.assertEqual(int(access['max-age']), int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds()))
         self.assertEqual(int(refresh['max-age']), int(settings.SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'].total_seconds()))
 
-    def test_login_sets_cookies_and_keeps_body_tokens(self):
+    def test_login_sets_cookies_and_returns_no_body_tokens(self):
         response = self.login()
         self.assertEqual(response.status_code, 200)
         self.assert_cookie_attrs(response)
-        self.assertIn('access', response.data['data']['tokens'])
+        self.assertNotIn('tokens', response.data['data'])
+        self.assertNotIn(response.cookies[REFRESH].value, response.content.decode())
 
     def test_google_login_sets_cookies(self):
         from unittest.mock import patch
@@ -59,6 +60,7 @@ class CookieAttributeTests(CookieTestBase):
             response = self.client.post(reverse('auth-google'), {'id_token': 'x'})
         self.assertEqual(response.status_code, 200, getattr(response, 'data', None))
         self.assert_cookie_attrs(response)
+        self.assertNotIn('tokens', response.data['data'])
 
     def test_password_change_replaces_cookies(self):
         self.login()
@@ -68,6 +70,7 @@ class CookieAttributeTests(CookieTestBase):
         }, HTTP_X_CSRFTOKEN=token)
         self.assertEqual(response.status_code, 200, getattr(response, 'data', None))
         self.assert_cookie_attrs(response)
+        self.assertNotIn('tokens', response.data['data'])
         # The old refresh cookie was revoked; the new one must work.
         self.assertEqual(self.client.post(reverse('auth-token-refresh')).status_code, 200)
 
@@ -75,6 +78,7 @@ class CookieAttributeTests(CookieTestBase):
     def test_flag_off_sets_no_cookies(self):
         response = self.login()
         self.assertEqual(response.status_code, 200)
+        self.assertIn('access', response.data['data']['tokens'])
         self.assertNotIn(ACCESS, response.cookies)
         self.assertNotIn(REFRESH, response.cookies)
 
@@ -182,14 +186,11 @@ class CookieRefreshTests(CookieTestBase):
         self.login()
         self.assertEqual(self.client.post(reverse('auth-token-refresh')).status_code, 200)
 
-    def test_bearer_refresh_still_returns_tokens_in_body(self):
+    def test_body_refresh_token_is_ignored_in_cookie_mode(self):
         refresh = str(RefreshToken.for_user(self.user))
         response = APIClient().post(reverse('auth-token-refresh'), {'refresh': refresh})
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('access', response.data)
-        self.assertIn('refresh', response.data)
-        # Also seeds cookies (legacy-session migration path).
-        self.assertIn(REFRESH, response.cookies)
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn('access', response.data)
 
     def test_invalid_cookie_refresh_is_401_and_clears_cookies(self):
         client = APIClient()
@@ -240,7 +241,8 @@ class CookieLogoutTests(CookieTestBase):
         self.assertFalse(BlacklistedToken.objects.filter(token__token=refresh).exists())
 
     def test_logout_from_body_with_bearer_blacklists_and_clears(self):
-        tokens = self.login().data['data']['tokens']
+        login = self.login()
+        tokens = {'access': login.cookies[ACCESS].value, 'refresh': login.cookies[REFRESH].value}
         bearer = APIClient(enforce_csrf_checks=True)
         response = bearer.post(
             reverse('auth-logout'), {'refresh': tokens['refresh']}, HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
@@ -250,7 +252,8 @@ class CookieLogoutTests(CookieTestBase):
         self.assertTrue(BlacklistedToken.objects.filter(token__token=tokens['refresh']).exists())
 
     def test_logout_with_no_token_anywhere_is_400_but_clears_cookies(self):
-        tokens = self.login().data['data']['tokens']
+        login = self.login()
+        tokens = {'access': login.cookies[ACCESS].value, 'refresh': login.cookies[REFRESH].value}
         bearer = APIClient(enforce_csrf_checks=True)
         response = bearer.post(reverse('auth-logout'), HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
         self.assertEqual(response.status_code, 400)

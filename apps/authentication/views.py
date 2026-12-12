@@ -19,7 +19,7 @@ from services import step_up_service
 from throttling.base import (
     LoginThrottle, LoginEmailThrottle, RegisterThrottle, ResendVerificationThrottle, PasswordResetRequestThrottle, StepUpRequestThrottle,
 )
-from .cookies import clear_auth_cookies, cookies_enabled, set_auth_cookies
+from .cookies import body_tokens, clear_auth_cookies, cookies_enabled, set_auth_cookies
 from .serializers import (
     RegisterSerializer, LoginSerializer, ChangePasswordSerializer, GoogleOAuthSerializer,
     SetPasswordSerializer, RequestPasswordResetSerializer, StepUpRequestSerializer, SafeTokenRefreshSerializer,
@@ -66,7 +66,7 @@ class LoginView(APIView):
             'message': 'Login successful.',
             'data': {
                 'user': UserSerializer(user, context={'request': request}).data,
-                'tokens': tokens,
+                **body_tokens(tokens),
             },
         })
         if cookies_enabled():
@@ -76,20 +76,21 @@ class LoginView(APIView):
 
 @extend_schema(tags=['Authentication'])
 class SafeTokenRefreshView(TokenRefreshView):
-    """Bearer mode (refresh token in the body) returns the new tokens in the
-    body, as always. With AUTH_COOKIES_ENABLED the new tokens are also set as
-    cookies, and a refresh that came from the refresh *cookie* (no body
-    token) returns no tokens in the body at all, so a script can't read them."""
+    """Without AUTH_COOKIES_ENABLED: the stock body-token refresh. With it:
+    the refresh token is read only from the refresh cookie, a token in the
+    body is ignored, and the new tokens are set as cookies and never returned
+    in the body, so a script can't read them."""
     serializer_class = SafeTokenRefreshSerializer
 
     def post(self, request, *args, **kwargs):
         if not cookies_enabled():
             return super().post(request, *args, **kwargs)
 
-        body_refresh = request.data.get('refresh')
-        from_cookie = not body_refresh
-        data = {'refresh': request.COOKIES.get(settings.AUTH_REFRESH_COOKIE_NAME, '')} if from_cookie else request.data
-        serializer = self.get_serializer(data=data)
+        cookie_refresh = request.COOKIES.get(settings.AUTH_REFRESH_COOKIE_NAME)
+        if not cookie_refresh:
+            return clear_auth_cookies(Response(
+                {'success': False, 'message': 'No refresh cookie.'}, status=status.HTTP_401_UNAUTHORIZED))
+        serializer = self.get_serializer(data={'refresh': cookie_refresh})
         try:
             try:
                 serializer.is_valid(raise_exception=True)
@@ -97,15 +98,12 @@ class SafeTokenRefreshView(TokenRefreshView):
                 raise InvalidToken(e.args[0])
         except APIException as exc:
             response = self.handle_exception(exc)
-            if from_cookie and response.status_code == status.HTTP_401_UNAUTHORIZED:
+            if response.status_code == status.HTTP_401_UNAUTHORIZED:
                 clear_auth_cookies(response)
             return response
 
         tokens = serializer.validated_data
-        if from_cookie:
-            response = Response({'success': True, 'message': 'Session refreshed.'})
-        else:
-            response = Response(tokens, status=status.HTTP_200_OK)
+        response = Response({'success': True, 'message': 'Session refreshed.'})
         set_auth_cookies(response, access=tokens.get('access'), refresh=tokens.get('refresh'))
         return response
 
@@ -164,7 +162,7 @@ class ChangePasswordView(APIView):
         )
         # Every earlier refresh token was just revoked; this caller gets a
         # fresh pair so their own session carries on.
-        response = Response({'success': True, 'message': 'Password changed successfully.', 'data': {'tokens': tokens}})
+        response = Response({'success': True, 'message': 'Password changed successfully.', 'data': body_tokens(tokens)})
         if cookies_enabled():
             set_auth_cookies(response, access=tokens['access'], refresh=tokens['refresh'])
         return response
@@ -181,7 +179,7 @@ class SetPasswordView(APIView):
         serializer = SetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         tokens = auth_service.set_password(user=request.user, new_password=serializer.validated_data['new_password'])
-        response = Response({'success': True, 'message': 'Password set successfully.', 'data': {'tokens': tokens}})
+        response = Response({'success': True, 'message': 'Password set successfully.', 'data': body_tokens(tokens)})
         if cookies_enabled():
             set_auth_cookies(response, access=tokens['access'], refresh=tokens['refresh'])
         return response
@@ -288,7 +286,7 @@ class GoogleOAuthView(APIView):
             'message': 'Login successful via Google.',
             'data': {
                 'user': UserSerializer(user, context={'request': request}).data,
-                'tokens': tokens,
+                **body_tokens(tokens),
             },
         }, status=status.HTTP_200_OK)
         if cookies_enabled():
