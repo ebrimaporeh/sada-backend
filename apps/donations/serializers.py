@@ -131,6 +131,10 @@ class DonationCreateSerializer(serializers.ModelSerializer):
         gateway = get_gateway(gateway_code)
 
         amount = data.get('amount')
+        if amount is not None and gateway_code == 'modempay' and amount != amount.to_integral_value():
+            # ModemPay charges int(amount); a fractional donation would be
+            # credited in full but collected short (SEC-15).
+            raise serializers.ValidationError({'amount': 'Please enter a whole number of dalasi.'})
         if amount is not None:
             min_amount, max_amount = donation_amount_limits(gateway_code)
             if amount < min_amount:

@@ -44,6 +44,20 @@ class StripeGateway(PaymentGateway):
         settlement_amount = Decimal(str(gmd_amount)) / rate
         return int((settlement_amount * Decimal('100')).to_integral_value(rounding='ROUND_HALF_UP'))
 
+    def extract_paid(self, payload):
+        data = payload or {}
+        return data.get('amount_total'), data.get('currency') or ''
+
+    def payment_matches(self, donation, paid_amount, paid_currency):
+        # Stripe reports minor units of the settlement currency, so compare
+        # against the donation converted at the current admin rate. A rate
+        # change between checkout and payment lands in admin review, not
+        # in an automatic credit.
+        if paid_amount is None or not paid_currency:
+            return False
+        expected = self.convert_gmd_to_minor_units(donation.amount)
+        return int(paid_amount) == expected and paid_currency.lower() == self.default_currency.lower()
+
     def create_payment_intent(self, donation, return_url='', cancel_url=''):
         amount_minor = self.convert_gmd_to_minor_units(donation.amount)
         session = stripe_service.create_checkout_session(
@@ -106,6 +120,8 @@ def _normalize_event(event) -> GatewayEvent:
             provider_reference=provider_ref,
             event_id=event_id,
             raw=event,
+            paid_amount=data.get('amount_total'),
+            paid_currency=data.get('currency') or '',
         )
     if event_type in ('checkout.session.async_payment_failed', 'checkout.session.expired'):
         return GatewayEvent(

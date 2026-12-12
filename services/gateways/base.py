@@ -8,6 +8,7 @@ gateway is a settings + registry change, not a call-site change.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 
 @dataclass
@@ -48,6 +49,10 @@ class GatewayEvent:
     provider_reference: str = ''
     event_id: str = ''
     raw: dict = field(default_factory=dict)
+    # What the gateway says was actually paid, in the gateway's own units
+    # (see PaymentGateway.payment_matches). None = the payload didn't say.
+    paid_amount: object = None
+    paid_currency: str = ''
 
 
 class PaymentGateway(ABC):
@@ -111,6 +116,24 @@ class PaymentGateway(ABC):
     def verify_webhook(self, payload, signature) -> GatewayEvent | None:
         """Verify an incoming webhook's signature and return a normalized
         GatewayEvent, or None if the signature/payload is invalid."""
+
+    def extract_paid(self, payload) -> tuple:
+        """(paid_amount, paid_currency) from a gateway intent/session/webhook
+        object, in the gateway's own units; (None, '') if not present."""
+        return None, ''
+
+    def payment_matches(self, donation, paid_amount, paid_currency) -> bool:
+        """True only if the gateway's reported payment equals what this
+        donation asked for. A payload with no amount can't be verified, so
+        it does not match (fail closed)."""
+        if paid_amount is None:
+            return False
+        try:
+            paid = Decimal(str(paid_amount))
+        except (InvalidOperation, ValueError):
+            return False
+        currency = (paid_currency or donation.currency).upper()
+        return paid == Decimal(donation.amount) and currency == (donation.currency or 'GMD').upper()
 
     def resolve_confirmed_reference(self, donation_reference, fallback_reference='') -> str:
         """Once a donation is confirmed PAID, this is the value stored as

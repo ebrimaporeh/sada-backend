@@ -382,19 +382,62 @@ def refund_donation(donation, reason=''):
     return donation
 
 
-def confirm_donation_by_reference(reference, provider_reference=''):
+def _flag_for_review(donation, reason):
+    """SEC-15: a gateway success that doesn't match the donation is not
+    credited. Flag it for an admin and log an error; the donation stays as it
+    was (PENDING/FAILED) and the reconciliation sweep skips it."""
+    import services.audit_service as audit_service
+    from apps.audit.models import AuditLog
+
+    donation.needs_review = True
+    donation.review_reason = reason
+    donation.save(update_fields=['needs_review', 'review_reason'])
+    logger.error('Donation %s not credited, flagged for review: %s', donation.payment_reference, reason)
+    audit_service.log(
+        None, AuditLog.Action.DONATION_STATUS_CHANGED, donation,
+        f'Donation {donation.payment_reference} flagged for review: {reason}',
+        metadata={'needs_review': True, 'reason': reason},
+    )
+
+
+def confirm_donation_by_reference(reference, provider_reference='', paid_amount=None, paid_currency=''):
     """Row-locked so two near-simultaneous callers for the same reference
     (a redelivered webhook alongside the reconciliation sweep, say) can't
     both read status=PENDING before either commits and double-confirm -
     the second caller re-checks status after acquiring the lock and finds
     it already PAID. WebhookEvent (payment_service.handle_webhook) is the
     primary guard against a redelivered webhook specifically; this closes
-    the gap for any other concurrent caller of this function."""
+    the gap for any other concurrent caller of this function.
+
+    SEC-15: `paid_amount`/`paid_currency` (what the gateway says was paid)
+    must match the donation or it is flagged for review, not credited.
+    SEC-16: a FAILED donation is confirmed too when the gateway later reports
+    success (a failed/cancelled event can arrive before, or be wrong about, a
+    payment that did go through) -- still under this row lock, and the ledger
+    post is keyed on the donation id so it happens once."""
     from apps.donations.models import Donation
+    from services.gateways.registry import get_gateway
+    from apps.ledger.models import Transaction as LedgerTransaction
     with transaction.atomic():
         donation = Donation.objects.select_for_update().filter(payment_reference=reference).first()
-        if donation is None or donation.status != Donation.Status.PENDING:
+        if donation is None or donation.needs_review:
             return None
+        if donation.status not in (Donation.Status.PENDING, Donation.Status.FAILED):
+            return None
+        if not get_gateway(donation.gateway).payment_matches(donation, paid_amount, paid_currency):
+            _flag_for_review(
+                donation,
+                f'gateway reported {paid_amount!r} {paid_currency or "(no currency)"}, '
+                f'donation is {donation.amount} {donation.currency}',
+            )
+            return donation
+        if donation.status == Donation.Status.FAILED and LedgerTransaction.objects.filter(
+            idempotency_key=f'donation_received:{donation.id}',
+        ).exists():
+            # Already credited once and later reversed by an admin: don't
+            # silently re-credit.
+            _flag_for_review(donation, 'late success for a donation that was already credited and reversed')
+            return donation
         donation.provider_reference = provider_reference
         donation.save(update_fields=['provider_reference'])
         return _confirm_donation(donation)
@@ -440,7 +483,7 @@ def reconcile_donation_by_reference(reference):
     except Donation.DoesNotExist:
         return None
 
-    if donation.status != Donation.Status.PENDING or not donation.provider_reference:
+    if donation.status != Donation.Status.PENDING or donation.needs_review or not donation.provider_reference:
         return donation
 
     gateway = get_gateway(donation.gateway)
@@ -451,7 +494,10 @@ def reconcile_donation_by_reference(reference):
     resolved = gateway.intent_status(intent)
     if resolved == 'successful':
         real_reference = gateway.resolve_confirmed_reference(reference, intent.get('id', ''))
-        return confirm_donation_by_reference(reference, real_reference)
+        paid_amount, paid_currency = gateway.extract_paid(intent)
+        return confirm_donation_by_reference(
+            reference, real_reference, paid_amount=paid_amount, paid_currency=paid_currency,
+        )
     if resolved == 'failed':
         fail_donation_by_reference(reference)
         donation.refresh_from_db()
@@ -476,6 +522,7 @@ def sweep_pending_donations(older_than_minutes=15, limit=50):
     references = list(
         Donation.objects.filter(
             status=Donation.Status.PENDING,
+            needs_review=False,
             created_at__lt=cutoff,
         ).order_by('created_at').values_list('payment_reference', flat=True)[:limit]
     )

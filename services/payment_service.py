@@ -636,7 +636,10 @@ def _dispatch_webhook_event(gateway, event):
         if not event.donation_reference:
             return False
         real_reference = gateway.resolve_confirmed_reference(event.donation_reference, event.provider_reference)
-        donation = confirm_donation_by_reference(event.donation_reference, real_reference)
+        donation = confirm_donation_by_reference(
+            event.donation_reference, real_reference,
+            paid_amount=event.paid_amount, paid_currency=event.paid_currency,
+        )
         return donation is not None
 
     if event.type == GatewayEventType.DONATION_FAILED:

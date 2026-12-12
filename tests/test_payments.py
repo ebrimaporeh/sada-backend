@@ -36,6 +36,13 @@ def make_campaign(**kwargs):
     return Campaign.objects.create(**defaults)
 
 
+def stripe_minor(gmd_amount):
+    """What Stripe reports as paid for a donation of `gmd_amount` at the
+    current PlatformSettings rate (minor units of the settlement currency)."""
+    from services.gateways.registry import get_gateway
+    return get_gateway('stripe').convert_gmd_to_minor_units(gmd_amount)
+
+
 def set_platform_settings(**kwargs):
     """Gateway enable/disable and Stripe currency/rate are DB-backed
     PlatformSettings fields now, not env/settings.py - tests toggle them
@@ -574,7 +581,7 @@ class DonationWebhookGatewayTest(APITestCase):
         # not the raw webhook payload's 'id' (see modempay_service.find_transaction_by_donation_reference).
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_abc', 'metadata': {'donation_reference': 'SD-TEST123'}},
+            'payload': {'id': 'ch_abc', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-TEST123'}},
         }
         mock_find_txn.return_value = {'id': 'txn_real_abc', 'metadata': {'donation_reference': 'SD-TEST123'}}
         response = self.client.post(self.url, {'any': 'payload'}, format='json')
@@ -595,7 +602,7 @@ class DonationWebhookGatewayTest(APITestCase):
         # blocking the donor's confirmation on a refund-only lookup.
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_abc', 'metadata': {'donation_reference': 'SD-TEST123'}},
+            'payload': {'id': 'ch_abc', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-TEST123'}},
         }
         mock_find_txn.return_value = None
         response = self.client.post(self.url, {'any': 'payload'}, format='json')
@@ -666,7 +673,7 @@ class StripeWebhookGatewayTest(APITestCase):
             'type': 'checkout.session.completed',
             'data': {'object': {
                 'id': 'cs_test_123',
-                'payment_status': 'paid',
+                'payment_status': 'paid', 'amount_total': stripe_minor(25), 'currency': 'usd',
                 'metadata': {'donation_reference': 'SD-STRIPE1'},
             }},
         }
@@ -739,7 +746,7 @@ class StripeWebhookGatewayTest(APITestCase):
         payload, sig_header = self._real_signed_event(webhook_secret, 'checkout.session.completed', {
             'id': 'cs_test_real_1',
             'object': 'checkout.session',
-            'payment_status': 'paid',
+            'payment_status': 'paid', 'amount_total': stripe_minor(25), 'currency': 'usd',
             'metadata': {'donation_reference': 'SD-STRIPE1'},
         })
         settings_with_secret = {
@@ -793,7 +800,7 @@ class ReconcileDonationGatewayTest(APITestCase):
             phone='+220877000000', payment_reference='SD-RECON1', gateway='modempay',
             provider_reference='sec_abc', status=Donation.Status.PENDING,
         )
-        mock_retrieve.return_value = {'status': 'successful', 'id': 'ch_final'}
+        mock_retrieve.return_value = {'status': 'successful', 'id': 'ch_final', 'amount': 100, 'currency': 'GMD'}
         # The intent's own id ('ch_final') is a different resource than the
         # real Transaction -- resolve_confirmed_reference() looks that up,
         # so provider_reference ends up being the transaction's id instead.
@@ -820,12 +827,15 @@ class ReconcileDonationGatewayTest(APITestCase):
             phone='', payment_reference='SD-RECON3', gateway='stripe',
             provider_reference='cs_test_1', status=Donation.Status.PENDING,
         )
-        mock_retrieve.return_value = {'status': 'complete', 'payment_status': 'paid', 'id': 'cs_test_1'}
         set_platform_settings(stripe_enabled=True)
         with self.settings(PAYMENT_GATEWAYS={
             'modempay': {'demo_mode': True},
             'stripe': {'secret_key': 'sk_test', 'webhook_secret': 'whsec_test'},
         }):
+            mock_retrieve.return_value = {
+                'status': 'complete', 'payment_status': 'paid', 'id': 'cs_test_1',
+                'amount_total': stripe_minor(25), 'currency': 'usd',
+            }
             result = donation_service.reconcile_donation_by_reference('SD-RECON3')
         self.assertEqual(result.status, Donation.Status.PAID)
 
@@ -1064,7 +1074,7 @@ class WebhookIdempotencyTest(APITestCase):
     def test_modempay_charge_succeeded_redelivery_confirms_donation_once(self, mock_verify, mock_find_txn):
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_dupe', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
+            'payload': {'id': 'ch_dupe', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
         }
         mock_find_txn.return_value = None
 
@@ -1095,7 +1105,7 @@ class WebhookIdempotencyTest(APITestCase):
             'type': 'checkout.session.completed',
             'data': {'object': {
                 'id': 'cs_dupe',
-                'payment_status': 'paid',
+                'payment_status': 'paid', 'amount_total': stripe_minor(25), 'currency': 'usd',
                 'metadata': {'donation_reference': 'SD-STRIPE-DEDUPE'},
             }},
         }
@@ -1117,7 +1127,7 @@ class WebhookIdempotencyTest(APITestCase):
     def test_failed_delivery_is_retried_on_next_redelivery(self, mock_verify, mock_find_txn):
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_retry', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
+            'payload': {'id': 'ch_retry', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
         }
         # First delivery: confirm_donation_by_reference blows up mid-dispatch
         # -- WebhookEvent should land as FAILED, not PROCESSED, so a real
@@ -1182,7 +1192,7 @@ class SweepReconciliationTest(APITestCase):
     def test_sweep_donations_resolves_stale_pending(self, mock_retrieve, mock_find_txn):
         self.make_stale_donation('SD-SWEEP1', minutes_old=30)
         fresh = self.make_stale_donation('SD-SWEEP2', minutes_old=2)
-        mock_retrieve.return_value = {'status': 'successful', 'id': 'ch_final'}
+        mock_retrieve.return_value = {'status': 'successful', 'id': 'ch_final', 'amount': 100, 'currency': 'GMD'}
         mock_find_txn.return_value = None
 
         result = donation_service.sweep_pending_donations(older_than_minutes=15)
@@ -1197,7 +1207,7 @@ class SweepReconciliationTest(APITestCase):
     def test_sweep_donations_respects_limit(self, mock_find_txn, mock_retrieve):
         for i in range(3):
             self.make_stale_donation(f'SD-LIMIT{i}', minutes_old=30)
-        mock_retrieve.return_value = {'status': 'successful', 'id': 'ch_final'}
+        mock_retrieve.return_value = {'status': 'successful', 'id': 'ch_final', 'amount': 100, 'currency': 'GMD'}
         mock_find_txn.return_value = None
 
         result = donation_service.sweep_pending_donations(older_than_minutes=15, limit=2)

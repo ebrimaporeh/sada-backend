@@ -78,6 +78,11 @@ class Donation(BaseModel):
     paid_at = models.DateTimeField(null=True, blank=True)
     refunded_at = models.DateTimeField(null=True, blank=True)
     refund_reason = models.TextField(blank=True)
+    # Set when the gateway reported a success whose paid amount/currency
+    # didn't match this donation (SEC-15). Never credited automatically; the
+    # reconciliation sweep skips it until an admin resolves it.
+    needs_review = models.BooleanField(default=False)
+    review_reason = models.TextField(blank=True)
 
     class Meta:
         ordering = ['-created_at']

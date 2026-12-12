@@ -15,6 +15,10 @@ class ModemPayGateway(PaymentGateway):
     supports_payouts = True
     signature_header = 'x-modem-signature'
 
+    def extract_paid(self, payload):
+        data = payload or {}
+        return data.get('amount'), data.get('currency') or ''
+
     def create_payment_intent(self, donation, return_url='', cancel_url=''):
         result = modempay_service.create_payment_intent(donation, return_url=return_url, cancel_url=cancel_url)
         if not result or not result.get('status'):
@@ -150,6 +154,8 @@ def _normalize_event(event) -> GatewayEvent:
             provider_reference=provider_ref,
             event_id=event_id,
             raw=event,
+            paid_amount=data.get('amount'),
+            paid_currency=data.get('currency') or '',
         )
     if event_type in ('charge.failed', 'charge.cancelled'):
         return GatewayEvent(
