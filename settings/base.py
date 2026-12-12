@@ -183,6 +183,11 @@ REST_FRAMEWORK = {
 # on, and only the development and testing modules turn this on.
 THROTTLE_BYPASS = False
 
+# Emergency switch: THROTTLE_IP_LIMITS=False turns off every throttle keyed on
+# the client IP (anonymous traffic), keeping the per-email login throttle and
+# per-user throttles. For when the app only ever sees a shared proxy address.
+THROTTLE_IP_LIMITS = config('THROTTLE_IP_LIMITS', default=True, cast=bool)
+
 # ─── API Docs ────────────────────────────────────────────────────────────────
 
 SPECTACULAR_SETTINGS = {

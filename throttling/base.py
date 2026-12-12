@@ -12,9 +12,27 @@ class FailOpenMixin:
     """If the throttle cache raises (e.g. Redis is down), allow the request and
     log an error instead of turning every throttled endpoint, login included,
     into a 500. Step-up codes are different: they live in the separate
-    'shared' cache and deliberately fail closed (services/step_up_service.py)."""
+    'shared' cache and deliberately fail closed (services/step_up_service.py).
+
+    Also hosts the THROTTLE_IP_LIMITS switch: with it False, throttles that
+    key on the client IP are skipped, leaving only account-keyed limits (the
+    per-email login throttle and per-user throttles for authenticated
+    requests). Use it if the IP seen by the app turns out to be a shared
+    proxy address, where IP limits would lock out everyone at once."""
+
+    # False on throttles keyed on something other than the client IP.
+    ip_keyed = True
+
+    def _skip_ip_limit(self, request):
+        if not self.ip_keyed or getattr(settings, 'THROTTLE_IP_LIMITS', True):
+            return False
+        user = getattr(request, 'user', None)
+        # Authenticated requests are keyed on the user, not the IP.
+        return not (user is not None and user.is_authenticated)
 
     def allow_request(self, request, view):
+        if self._skip_ip_limit(request):
+            return True
         try:
             return super().allow_request(request, view)
         except Exception:
@@ -66,6 +84,7 @@ class LoginEmailThrottle(_DevBypassAnonThrottle):
     budget to temporarily block its owner from logging in.
     """
     scope = 'login_email'
+    ip_keyed = False  # keyed on the submitted email, stays on when IP limits are off
     rate = '10/15min'
 
     def parse_rate(self, rate):
