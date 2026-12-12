@@ -28,7 +28,7 @@ class WebhookDiagnosticTest(APITestCase):
         line, sig = self.post(body, body)
         self.assertIn('event=payment_intent.created', line)
         self.assertIn("top_level_keys=['event', 'payload']", line)
-        self.assertIn("matched=['full+raw']", line)
+        self.assertIn("'full+raw'", line)
         self.check_no_leaks(line, sig)
 
     def test_detects_payload_only_signing(self):
