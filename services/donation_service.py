@@ -258,7 +258,7 @@ def _donation_destination_link(donation):
 
 
 @transaction.atomic
-def admin_update_donation(donation, validated_data):
+def admin_update_donation(donation, validated_data, admin_user=None):
     """Apply an admin edit to a donation, keeping Campaign.raised/donors_count
     in sync for a campaign donation (a direct organization donation has no
     such denormalized total to keep in sync -- its totals are computed live,
@@ -269,7 +269,14 @@ def admin_update_donation(donation, validated_data):
     the campaign delta the same way _confirm_donation() does.
     """
     from apps.campaigns.models import Campaign
+    from apps.audit.models import AuditLog
+    import services.audit_service as audit_service
     import services.ledger_service as ledger_service
+
+    # Row lock (SEC-17): a webhook/sweep confirming or failing this donation
+    # serializes with the edit instead of racing it on stale in-memory state.
+    donation = type(donation).objects.select_for_update().get(pk=donation.pk)
+    before = {field: getattr(donation, field) for field in validated_data}
 
     old_status = donation.status
     old_net = donation.net_amount if old_status == donation.Status.PAID else Decimal('0')
@@ -306,6 +313,13 @@ def admin_update_donation(donation, validated_data):
     # the suspense account rather than a gateway clearing account. A no-op
     # if the edit didn't change the paid amount.
     ledger_service.record_donation_admin_adjustment(donation, delta_raised)
+
+    changed = {f: [str(before[f]), str(getattr(donation, f))] for f in before if before[f] != getattr(donation, f)}
+    audit_service.log(
+        admin_user, AuditLog.Action.DONATION_STATUS_CHANGED, donation,
+        f'{admin_user.full_name if admin_user else "An admin"} edited donation {donation.payment_reference}',
+        metadata={'changed': changed} if changed else None,
+    )
 
     return donation
 

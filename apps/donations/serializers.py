@@ -196,9 +196,23 @@ class AdminDonationUpdateSerializer(serializers.ModelSerializer):
             'is_anonymous', 'message', 'fee',
         ]
 
+    # SEC-17: nothing here may add withdrawable balance. Marking a donation
+    # paid or changing what was paid (amount, and the fee that nets against it)
+    # needs the gateway, so it only happens through confirm/reconcile; an
+    # unwind goes through the refund endpoint.
     def validate_amount(self, value):
-        if value < 5:
-            raise serializers.ValidationError('Minimum donation is D5.')
+        if self.instance is not None and value != self.instance.amount:
+            raise serializers.ValidationError('The amount of a donation cannot be changed.')
+        return value
+
+    def validate_fee(self, value):
+        if self.instance is not None and value != self.instance.fee:
+            raise serializers.ValidationError('The fee of a donation cannot be changed.')
+        return value
+
+    def validate_status(self, value):
+        if self.instance is not None and value == Donation.Status.PAID and self.instance.status != Donation.Status.PAID:
+            raise serializers.ValidationError('A donation cannot be set to paid manually; it is confirmed by the payment gateway.')
         return value
 
     def validate_phone(self, value):

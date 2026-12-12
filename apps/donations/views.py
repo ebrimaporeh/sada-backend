@@ -158,7 +158,7 @@ class AdminDonationUpdateView(APIView):
         donation = get_object_or_404(Donation, pk=pk)
         serializer = AdminDonationUpdateSerializer(donation, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        donation = donation_service.admin_update_donation(donation, serializer.validated_data)
+        donation = donation_service.admin_update_donation(donation, serializer.validated_data, admin_user=request.user)
         out = AdminDonationSerializer(donation)
         return donation_service.success_response({'donation': out.data})
 
