@@ -174,7 +174,7 @@ class ConfirmOrganizationDonationTest(APITestCase):
         )
 
     def test_confirm_posts_ledger_to_organization_account(self):
-        donation_service.confirm_donation_by_reference('SD-ORGCONFIRM', provider_reference='tx_1')
+        donation_service.confirm_donation_by_reference('SD-ORGCONFIRM', provider_reference='tx_1', paid_amount=300)
         self.donation.refresh_from_db()
         self.assertEqual(self.donation.status, Donation.Status.PAID)
 
@@ -190,7 +190,7 @@ class ConfirmOrganizationDonationTest(APITestCase):
         plain_member, _ = make_member(self.org, permissions=[OrganizationPermission.CREATE_CAMPAIGN])
         manager, _ = make_member(self.org, permissions=[OrganizationPermission.MANAGE_ORGANIZATION])
 
-        donation_service.confirm_donation_by_reference('SD-ORGCONFIRM', provider_reference='tx_1')
+        donation_service.confirm_donation_by_reference('SD-ORGCONFIRM', provider_reference='tx_1', paid_amount=300)
 
         self.assertTrue(Notification.objects.filter(user=self.owner, notification_type=Notification.Type.DONATION_RECEIVED).exists())
         self.assertTrue(Notification.objects.filter(user=manager, notification_type=Notification.Type.DONATION_RECEIVED).exists())
@@ -198,7 +198,7 @@ class ConfirmOrganizationDonationTest(APITestCase):
 
     def test_confirm_does_not_touch_any_campaign(self):
         campaign = make_campaign(organization=self.org, raised=Decimal('0'), donors_count=0)
-        donation_service.confirm_donation_by_reference('SD-ORGCONFIRM', provider_reference='tx_1')
+        donation_service.confirm_donation_by_reference('SD-ORGCONFIRM', provider_reference='tx_1', paid_amount=300)
         campaign.refresh_from_db()
         self.assertEqual(campaign.raised, Decimal('0'))
         self.assertEqual(campaign.donors_count, 0)
@@ -221,7 +221,7 @@ class OrganizationTotalsSeparationTest(APITestCase):
         }
         defaults.update(kwargs)
         donation = Donation.objects.create(**defaults)
-        return donation_service.confirm_donation_by_reference(reference, provider_reference='tx')
+        return donation_service.confirm_donation_by_reference(reference, provider_reference='tx', paid_amount=donation.amount)
 
     def test_organization_total_includes_direct_and_campaign_donations(self):
         self._make_paid('SD-DIRECT1', organization=self.org, amount=Decimal('100.00'))

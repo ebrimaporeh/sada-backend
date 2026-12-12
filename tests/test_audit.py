@@ -208,7 +208,7 @@ class DonationAuditTest(APITestCase):
             campaign=campaign, amount=Decimal('50.00'), currency='GMD', provider='wave', phone='+220877000000',
             payment_reference='SD-AUDIT1', gateway='modempay', status=Donation.Status.PENDING,
         )
-        donation_service.confirm_donation_by_reference('SD-AUDIT1')
+        donation_service.confirm_donation_by_reference('SD-AUDIT1', paid_amount=50, paid_currency='GMD')
         entry = AuditLog.objects.get(action=AuditLog.Action.DONATION_STATUS_CHANGED)
         self.assertIsNone(entry.actor)
         self.assertIn('paid', entry.description)

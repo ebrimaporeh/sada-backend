@@ -14,6 +14,11 @@ class ModemPayGateway(PaymentGateway):
     code = 'modempay'
     supports_payouts = True
     signature_header = 'x-modem-signature'
+    verify_paid_by_fetch = True
+
+    def extract_paid(self, payload):
+        data = payload or {}
+        return data.get('amount'), data.get('currency') or ''
 
     def create_payment_intent(self, donation, return_url='', cancel_url=''):
         result = modempay_service.create_payment_intent(donation, return_url=return_url, cancel_url=cancel_url)

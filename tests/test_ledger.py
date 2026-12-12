@@ -180,10 +180,10 @@ class DonationLedgerTest(APITestCase):
             phone='+220877000000', payment_reference='SD-LEDGER2', gateway='modempay',
             status=Donation.Status.PENDING,
         )
-        donation_service.confirm_donation_by_reference('SD-LEDGER2')
+        donation_service.confirm_donation_by_reference('SD-LEDGER2', paid_amount=100)
         # A second confirmation attempt is a no-op (status is no longer
         # PENDING) -- mirrors what a redelivered webhook would trigger.
-        result = donation_service.confirm_donation_by_reference('SD-LEDGER2')
+        result = donation_service.confirm_donation_by_reference('SD-LEDGER2', paid_amount=100)
         self.assertIsNone(result)
 
         self.campaign.refresh_from_db()
