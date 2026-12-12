@@ -150,7 +150,25 @@ def get_or_create_google_user(google_data: dict) -> tuple[User, bool]:
             # first time - link it the same way an explicit "Connect Google"
             # action would.
             user.google_sub = google_sub
-            user.save(update_fields=['google_sub'])
+            update_fields = ['google_sub']
+            if not user.email_verified:
+                # SEC-28: the password on an unverified account may have been
+                # set by someone who never owned the address (pre-hijack).
+                # Google just proved ownership, so verify the email and drop
+                # that password; the owner can set a new one afterwards.
+                user.email_verified = True
+                user.set_unusable_password()
+                update_fields += ['email_verified', 'password']
+            user.save(update_fields=update_fields)
+            if len(update_fields) > 1:
+                import services.audit_service as audit_service
+                from apps.audit.models import AuditLog
+                logger.warning('Google sign-in verified email and cleared password for user %s', user.pk)
+                audit_service.log(
+                    user, AuditLog.Action.USER_PROFILE_UPDATED, user,
+                    'Google sign-in linked to an unverified account; email verified, password cleared',
+                    metadata={'reason': 'google_link_unverified', 'email_verified': True, 'password_cleared': True},
+                )
 
     # Update last login
     from django.utils import timezone

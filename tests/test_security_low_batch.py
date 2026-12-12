@@ -159,3 +159,30 @@ class StuckWebhookEventSweepTest(TestCase):
         for event, expected in ((stuck, 'failed'), (fresh, 'received'), (done, 'processed')):
             event.refresh_from_db()
             self.assertEqual(event.status, expected)
+
+
+class GoogleLinkUnverifiedAccountTest(TestCase):
+    def google(self, email='victim@example.com'):
+        return {'email': email, 'name': 'Vic Tim', 'google_sub': 'sub-1'}
+
+    def test_linking_an_unverified_account_verifies_it_and_clears_the_password(self):
+        from apps.audit.models import AuditLog
+        victim = User.objects.create_user(email='victim@example.com', password='AttackerSet@1')
+        User.objects.filter(pk=victim.pk).update(email_verified=False)
+        user, created = get_or_create_google_user(self.google())
+        user.refresh_from_db()
+        self.assertFalse(created)
+        self.assertTrue(user.email_verified)
+        self.assertFalse(user.has_usable_password())
+        self.assertFalse(user.check_password('AttackerSet@1'))
+        self.assertEqual(user.google_sub, 'sub-1')
+        self.assertTrue(AuditLog.objects.filter(
+            action=AuditLog.Action.USER_PROFILE_UPDATED, metadata__reason='google_link_unverified').exists())
+
+    def test_linking_a_verified_account_keeps_its_password(self):
+        victim = User.objects.create_user(email='victim@example.com', password='RealPass@123')
+        User.objects.filter(pk=victim.pk).update(email_verified=True)
+        user, _ = get_or_create_google_user(self.google())
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('RealPass@123'))
+        self.assertEqual(user.google_sub, 'sub-1')
