@@ -164,15 +164,24 @@ REST_FRAMEWORK = {
     'PAGE_SIZE': 20,
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_THROTTLE_CLASSES': [
-        'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle',
+        'throttling.base.CustomAnonThrottle',
+        'throttling.base.CustomUserThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
         'anon': config('API_RATE_LIMIT_ANON', default='100/hour'),
         'user': config('API_RATE_LIMIT_USER', default='1000/hour'),
     },
     'EXCEPTION_HANDLER': 'utils.exceptions.custom_exception_handler',
+    # Number of trusted reverse-proxy hops in front of the app. 0 = trust
+    # nothing and key throttles on REMOTE_ADDR (right for dev/test, where
+    # there is no proxy). Production overrides this; see settings/production.py.
+    'NUM_PROXIES': 0,
 }
+
+# Anti-abuse throttles (throttling/base.py) no-op when this is True. It is
+# deliberately NOT derived from DEBUG: production refuses to boot with DEBUG
+# on, and only the development and testing modules turn this on.
+THROTTLE_BYPASS = False
 
 # ─── API Docs ────────────────────────────────────────────────────────────────
 

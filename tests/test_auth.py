@@ -133,6 +133,61 @@ class LogoutViewTest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
+class RefreshTokenTest(APITestCase):
+    """SimpleJWT must refuse to mint new tokens for a deactivated account
+    (SEC-10/SEC-28: checked after the 5.x upgrade)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(email='refresh@example.com', password='StrongPass@1', email_verified=True)
+        self.refresh = str(RefreshToken.for_user(self.user))
+
+    def test_refresh_works_for_an_active_user(self):
+        response = self.client.post(reverse('auth-token-refresh'), {'refresh': self.refresh})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', response.data)
+
+    def test_refresh_fails_for_an_inactive_user(self):
+        self.user.is_active = False
+        self.user.save(update_fields=['is_active'])
+        response = self.client.post(reverse('auth-token-refresh'), {'refresh': self.refresh})
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn('access', response.data)
+
+    def test_refresh_for_a_deleted_user_is_not_a_server_error(self):
+        self.user.delete()
+        response = self.client.post(reverse('auth-token-refresh'), {'refresh': self.refresh})
+        self.assertLess(response.status_code, 500)
+        self.assertNotIn('access', response.data)
+
+    def test_access_token_of_an_inactive_user_is_rejected(self):
+        access = str(RefreshToken.for_user(self.user).access_token)
+        self.user.is_active = False
+        self.user.save(update_fields=['is_active'])
+        response = self.client.get('/api/v1/users/me/', HTTP_AUTHORIZATION=f'Bearer {access}')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+# TEMPORARY (SEC-11): delete with ProxyDebugView once the hop count is confirmed.
+class ProxyDebugViewTest(APITestCase):
+    url = '/api/v1/auth/debug/client-ip/'
+
+    def test_staff_sees_the_network_path(self):
+        staff = User.objects.create_user(email='staff@example.com', password='x', is_staff=True)
+        self.client.force_authenticate(user=staff)
+        response = self.client.get(self.url, HTTP_X_FORWARDED_FOR='1.1.1.1, 2.2.2.2')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['X-Forwarded-For'], '1.1.1.1, 2.2.2.2')
+        self.assertIn('REMOTE_ADDR', response.data)
+
+    def test_non_staff_is_forbidden(self):
+        user = User.objects.create_user(email='plain@example.com', password='x')
+        self.client.force_authenticate(user=user)
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_anonymous_is_rejected(self):
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+
 class VerifyEmailViewTest(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user(email='verifyme@example.com', password='StrongPass@1', email_verified=False)

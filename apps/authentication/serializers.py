@@ -1,5 +1,8 @@
 from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ObjectDoesNotExist
 from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer as JWTTokenRefreshSerializer
 from apps.users.models import User
 from utils.validators import validate_gambia_phone
 
@@ -92,3 +95,15 @@ class GoogleOAuthSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError('ID token is required.')
         return value
+
+
+class SafeTokenRefreshSerializer(JWTTokenRefreshSerializer):
+    """SimpleJWT 5.5.1 looks the user up with a bare objects.get(), so a
+    refresh token whose user was since deleted raises DoesNotExist (a 500).
+    Treat it like a deactivated account: 401 no_active_account."""
+
+    def validate(self, attrs):
+        try:
+            return super().validate(attrs)
+        except ObjectDoesNotExist:
+            raise AuthenticationFailed(self.error_messages['no_active_account'], 'no_active_account')

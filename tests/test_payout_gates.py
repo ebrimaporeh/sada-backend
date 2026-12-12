@@ -182,13 +182,13 @@ class PayoutThrottleTest(APITestCase):
         self.client.force_authenticate(self.owner)
         self.url = reverse('payout-request')
 
-    @override_settings(DEBUG=False)
+    @override_settings(THROTTLE_BYPASS=False)
     def test_sixth_payout_request_in_an_hour_is_throttled(self):
         codes = [self.client.post(self.url, {}, format='json').status_code for _ in range(6)]
         self.assertEqual(codes[:5], [status.HTTP_400_BAD_REQUEST] * 5)
         self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)
 
-    @override_settings(DEBUG=False)
+    @override_settings(THROTTLE_BYPASS=False)
     def test_the_throttle_is_per_user(self):
         for _ in range(6):
             self.client.post(self.url, {}, format='json')
@@ -196,7 +196,7 @@ class PayoutThrottleTest(APITestCase):
         self.client.force_authenticate(other)
         self.assertEqual(self.client.post(self.url, {}, format='json').status_code, status.HTTP_400_BAD_REQUEST)
 
-    @override_settings(DEBUG=False)
+    @override_settings(THROTTLE_BYPASS=False)
     def test_fee_preview_is_not_covered_by_the_payout_throttle(self):
         preview = reverse('payout-fee-preview')
         codes = {self.client.get(preview).status_code for _ in range(7)}

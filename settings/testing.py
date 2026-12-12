@@ -2,6 +2,9 @@ from .base import *
 
 DEBUG = True
 
+# Local dev/test never gets locked out by the tight production throttles.
+THROTTLE_BYPASS = True
+
 # In-memory sqlite by default -- fast for local `manage.py test` runs, with
 # no setup required. CI sets DATABASE_URL to a real, disposable Postgres
 # service instead (see .github/workflows/test.yml), so the same test suite

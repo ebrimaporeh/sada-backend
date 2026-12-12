@@ -1,4 +1,6 @@
 from unittest.mock import patch
+from django.conf import settings
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -48,16 +50,33 @@ class RecordTermsAcceptanceTest(APITestCase):
 
 
 class GetClientIpTest(APITestCase):
-    def test_prefers_x_forwarded_for(self):
-        request = type('Req', (), {'META': {
-            'HTTP_X_FORWARDED_FOR': '41.66.12.1, 10.0.0.1',
-            'REMOTE_ADDR': '10.0.0.1',
-        }})()
+    def _request(self, **meta):
+        return type('Req', (), {'META': meta})()
+
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 1})
+    def test_one_trusted_hop_uses_the_rightmost_forwarded_entry(self):
+        # A client-forged leading entry must not become the stored IP.
+        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4, 41.66.12.1', REMOTE_ADDR='10.0.0.1')
         self.assertEqual(consent_service.get_client_ip(request), '41.66.12.1')
 
-    def test_falls_back_to_remote_addr(self):
-        request = type('Req', (), {'META': {'REMOTE_ADDR': '10.0.0.1'}})()
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 2})
+    def test_two_trusted_hops(self):
+        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4, 41.66.12.1, 10.9.9.9', REMOTE_ADDR='10.0.0.1')
+        self.assertEqual(consent_service.get_client_ip(request), '41.66.12.1')
+
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 0})
+    def test_zero_trusted_hops_ignores_the_header(self):
+        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4', REMOTE_ADDR='10.0.0.1')
         self.assertEqual(consent_service.get_client_ip(request), '10.0.0.1')
+
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 1})
+    def test_falls_back_to_remote_addr_without_the_header(self):
+        self.assertEqual(consent_service.get_client_ip(self._request(REMOTE_ADDR='10.0.0.1')), '10.0.0.1')
+
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 1})
+    def test_shorter_header_than_hops_uses_the_leftmost(self):
+        request = self._request(HTTP_X_FORWARDED_FOR='41.66.12.1', REMOTE_ADDR='10.0.0.1')
+        self.assertEqual(consent_service.get_client_ip(request), '41.66.12.1')
 
 
 class RegisterViewConsentTest(APITestCase):

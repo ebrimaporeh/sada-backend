@@ -2,6 +2,9 @@ from .base import *
 
 DEBUG = True
 
+# Local dev/test never gets locked out by the tight production throttles.
+THROTTLE_BYPASS = True
+
 ALLOWED_HOSTS = ['*']
 
 CORS_ALLOW_ALL_ORIGINS = True

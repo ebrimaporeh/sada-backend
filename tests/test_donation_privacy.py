@@ -154,14 +154,14 @@ class DonationVerifyPrivacyTest(APITestCase):
     def test_unknown_reference_is_404(self):
         self.assertEqual(self._verify('SD-NOPE').status_code, status.HTTP_404_NOT_FOUND)
 
-    @override_settings(DEBUG=False)
+    @override_settings(THROTTLE_BYPASS=False)
     def test_verify_is_throttled_per_client(self):
         for _ in range(60):
             self.assertNotEqual(self._verify('SD-NOPE').status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(self._verify('SD-NOPE').status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
-    @override_settings(DEBUG=True)
-    def test_throttle_follows_the_existing_debug_bypass(self):
+    @override_settings(THROTTLE_BYPASS=True)
+    def test_throttle_follows_the_bypass_setting(self):
         for _ in range(65):
             self.assertNotEqual(self._verify('SD-NOPE').status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
