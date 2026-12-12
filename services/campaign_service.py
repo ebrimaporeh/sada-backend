@@ -646,6 +646,12 @@ def audit_admin_action(admin_user, campaign, action, reason='', notes=''):
 def admin_action(campaign_id, action, reason, admin_user, notes=''):
     from apps.campaigns.models import Campaign
     from apps.notifications.models import Notification
+    from permissions.roles import Resource, user_has_resource
+
+    # Defence in depth: callers are expected to have checked already, but this
+    # function moves campaigns between states and must not rely on that.
+    if not user_has_resource(admin_user, Resource.CAMPAIGNS_MODERATE):
+        raise PermissionDenied('You do not have permission to moderate campaigns.')
 
     # Row lock: two moderators (or the API and Django admin) acting on the same
     # campaign serialize here and the loser re-reads the committed status.
