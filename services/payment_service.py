@@ -639,6 +639,24 @@ def sweep_processing_payouts(older_than_minutes=30, limit=50):
     return {'checked': len(references), 'resolved': resolved}
 
 
+def sweep_stuck_webhook_events(older_than_minutes=10):
+    """SEC-34: handle_webhook() inserts a WebhookEvent as RECEIVED before it
+    dispatches, and treats any existing non-FAILED row as "already handled".
+    If the worker dies between those two steps the row stays RECEIVED, and
+    the gateway's retry is acknowledged without ever being processed. Flip
+    rows stuck that long to FAILED so the next redelivery is reprocessed
+    (the donation/payout sweeps cover the money side meanwhile)."""
+    from apps.payments.models import WebhookEvent
+
+    cutoff = timezone.now() - timedelta(minutes=older_than_minutes)
+    recovered = WebhookEvent.objects.filter(
+        status=WebhookEvent.Status.RECEIVED, updated_at__lt=cutoff,
+    ).update(status=WebhookEvent.Status.FAILED)
+    if recovered:
+        logger.warning('sweep_stuck_webhook_events: reset %d stuck RECEIVED event(s) to FAILED', recovered)
+    return {'recovered': recovered}
+
+
 def handle_webhook(gateway_code, payload, headers):
     """Verify and process an incoming webhook from any gateway: confirm/fail
     a donation or payout. Gateway-agnostic - dispatches on the normalized

@@ -8,6 +8,7 @@ if config('DEBUG', default=False, cast=bool):
     raise ImproperlyConfigured('DEBUG must not be enabled in production (unset the DEBUG env var).')
 DEBUG = False
 THROTTLE_BYPASS = False
+API_DOCS_ENABLED = config('API_DOCS_ENABLED', default=False, cast=bool)  # SEC-32
 
 # SEC-13: never serve the admin at the guessable /admin/. Set ADMIN_URL_PATH to
 # an unguessable path to enable it; unset (or 'admin') leaves it switched off.

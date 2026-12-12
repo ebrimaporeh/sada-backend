@@ -12,3 +12,10 @@ def sweep_processing_payouts_task():
     reconciliation logic itself."""
     from services.payment_service import sweep_processing_payouts
     return sweep_processing_payouts()
+
+
+@shared_task
+def sweep_stuck_webhook_events_task():
+    """SEC-34: see services/payment_service.py's sweep_stuck_webhook_events()."""
+    from services.payment_service import sweep_stuck_webhook_events
+    return sweep_stuck_webhook_events()

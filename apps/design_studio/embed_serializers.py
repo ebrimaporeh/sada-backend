@@ -99,3 +99,9 @@ class EmbedUpdateSerializer(serializers.Serializer):
     # from a partial update. It only takes effect if return_url IS included
     # in the request: then it can't be blank, same as at creation.
     return_url = serializers.URLField(required=True)
+
+    def validate_return_url(self, value):
+        from services.embed_service import is_allowed_return_url
+        if not is_allowed_return_url(value):
+            raise serializers.ValidationError('This return URL is not allowed.')
+        return value

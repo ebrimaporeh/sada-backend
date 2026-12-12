@@ -66,7 +66,10 @@ def create_donation(donor, validated_data):
     validated_data['source_url'] = ''
     if embed_id:
         embed = Embed.objects.filter(pk=embed_id, is_active=True).first()
-        if embed and embed.return_url:
+        # SEC-29: re-checked here too, so a URL saved before the allowlist
+        # existed (or after it tightened) is never frozen onto a donation.
+        from services.embed_service import is_allowed_return_url
+        if embed and embed.return_url and is_allowed_return_url(embed.return_url):
             validated_data['source_url'] = embed.return_url
     # Raises ValidationError here (before any lock/DB write) for an unknown
     # or disabled gateway, rather than creating an orphaned PENDING donation

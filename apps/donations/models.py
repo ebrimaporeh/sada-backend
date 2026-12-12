@@ -29,7 +29,7 @@ class Donation(BaseModel):
     # ever legitimately omit one.
     campaign = models.ForeignKey(
         'campaigns.Campaign',
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name='donations',

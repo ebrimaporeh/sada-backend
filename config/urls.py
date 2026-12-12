@@ -31,11 +31,6 @@ urlpatterns = [
     # Password reset
     path('api/v1/auth/password-reset/', include('django_rest_passwordreset.urls', namespace='password_reset')),
 
-    # API Docs
-    path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
-    path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
-    path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
-
     # SEO: sitemap.xml, robots.txt (this domain only -- see apps/seo/views.py),
     # and the bot-preview pages the frontend's Share button links to.
     path('', include('apps.seo.urls')),
@@ -54,3 +49,12 @@ if settings.ADMIN_URL_PATH:
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
     urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
+
+# SEC-32: the API docs list every endpoint, so they are not served in
+# production unless API_DOCS_ENABLED is explicitly turned on.
+if settings.API_DOCS_ENABLED:
+    urlpatterns += [
+        path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
+        path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
+        path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
+    ]
