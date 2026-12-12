@@ -21,7 +21,7 @@ import services.organization_service as organization_service
 import services.donation_service as donation_service
 import services.audit_service as audit_service
 from apps.audit.models import AuditLog
-from apps.donations.serializers import DonationSerializer
+from apps.donations.serializers import OwnerDonationSerializer
 
 
 @extend_schema(tags=['Organizations'], summary='List organization types selectable for a new org')
@@ -141,7 +141,7 @@ class OrganizationDonationListView(APIView):
         donations = donation_service.get_organization_donations(request.user, pk)
         paginator = StandardResultsPagination()
         page = paginator.paginate_queryset(donations, request)
-        serializer = DonationSerializer(page, many=True)
+        serializer = OwnerDonationSerializer(page, many=True)
         return paginator.get_paginated_response(serializer.data)
 
 

@@ -5,10 +5,11 @@ from drf_spectacular.utils import extend_schema, OpenApiParameter
 from pagination.base import StandardResultsPagination
 from permissions.base import HasResourceAccess
 from permissions.roles import Resource
-from throttling.base import DonationCreateThrottle
+from throttling.base import DonationCreateThrottle, DonationVerifyThrottle
 from .serializers import (
     DonationSerializer, DonationCreateSerializer, AdminDonationSerializer,
     AdminDonationUpdateSerializer, AdminDonationRefundSerializer,
+    OwnerDonationSerializer, PublicDonationSerializer, DonationStatusSerializer,
 )
 import services.donation_service as donation_service
 import services.audit_service as audit_service
@@ -72,13 +73,14 @@ class DonationCreateView(APIView):
 
 class DonationVerifyView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [DonationVerifyThrottle]
 
-    @extend_schema(summary='Reconcile a donation status directly with ModemPay', responses={200: DonationSerializer})
+    @extend_schema(summary='Reconcile a donation status directly with ModemPay', responses={200: DonationStatusSerializer})
     def get(self, request, reference):
         donation = donation_service.reconcile_donation_by_reference(reference)
         if donation is None:
             return donation_service.error_response('Donation not found.', status_code=status.HTTP_404_NOT_FOUND)
-        out = DonationSerializer(donation)
+        out = DonationStatusSerializer(donation)
         return donation_service.success_response({'donation': out.data})
 
 
@@ -97,12 +99,12 @@ class MyDonationListView(APIView):
 class CampaignDonorListView(APIView):
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(summary='List donors for my campaign', responses={200: DonationSerializer(many=True)})
+    @extend_schema(summary='List donors for my campaign', responses={200: OwnerDonationSerializer(many=True)})
     def get(self, request, slug):
         donations = donation_service.get_campaign_donors(request.user, slug)
         paginator = StandardResultsPagination()
         page = paginator.paginate_queryset(donations, request)
-        serializer = DonationSerializer(page, many=True)
+        serializer = OwnerDonationSerializer(page, many=True)
         return paginator.get_paginated_response(serializer.data)
 
 
@@ -112,14 +114,14 @@ class PublicCampaignDonorListView(APIView):
     @extend_schema(
         summary='List donors for a public campaign page',
         parameters=[OpenApiParameter('sort', str, description='latest (default) or highest')],
-        responses={200: DonationSerializer(many=True)},
+        responses={200: PublicDonationSerializer(many=True)},
     )
     def get(self, request, slug):
         sort = request.query_params.get('sort', 'latest')
         donations = donation_service.get_public_campaign_donors(slug, sort=sort)
         paginator = StandardResultsPagination()
         page = paginator.paginate_queryset(donations, request)
-        serializer = DonationSerializer(page, many=True)
+        serializer = PublicDonationSerializer(page, many=True)
         return paginator.get_paginated_response(serializer.data)
 
 

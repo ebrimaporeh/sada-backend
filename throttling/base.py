@@ -42,6 +42,14 @@ class DonationCreateThrottle(_DevBypassAnonThrottle):
     rate = '20/hour'
 
 
+class DonationVerifyThrottle(_DevBypassAnonThrottle):
+    # Each call can trigger a gateway reconcile. The success page calls it
+    # once per visit, and mobile carriers put many donors behind one IP, so
+    # this stays well above normal use.
+    scope = 'donation_verify'
+    rate = '60/hour'
+
+
 class ReportCreateThrottle(_DevBypassAnonThrottle):
     scope = 'report_create'
     rate = '10/hour'

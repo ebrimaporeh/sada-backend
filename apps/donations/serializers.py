@@ -32,6 +32,50 @@ class DonationSerializer(serializers.ModelSerializer):
         return obj.campaign.slug if obj.campaign_id else None
 
 
+# DonationSerializer is the donor's own view of their own donation, so it
+# carries their own phone. Every other audience gets a narrower projection:
+# a donor's mobile-money number must never reach another person, including
+# the campaign owner, and especially not for an anonymous donation.
+OWNER_HIDDEN_DONATION_FIELDS = {'phone', 'payment_reference'}
+
+
+class OwnerDonationSerializer(DonationSerializer):
+    """Campaign owner / organization member view of a donation made to them."""
+
+    class Meta(DonationSerializer.Meta):
+        fields = [f for f in DonationSerializer.Meta.fields if f not in OWNER_HIDDEN_DONATION_FIELDS]
+
+
+class PublicDonationSerializer(serializers.ModelSerializer):
+    """Unauthenticated donor list on a public campaign page."""
+    donor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Donation
+        # is_anonymous is kept because the frontend uses it to pick the
+        # avatar; donor_name is already 'Anonymous' for those rows.
+        fields = ['id', 'donor_name', 'is_anonymous', 'amount', 'message', 'paid_at']
+
+    def get_donor_name(self, obj):
+        return obj.donor_display
+
+
+class DonationStatusSerializer(serializers.ModelSerializer):
+    """Unauthenticated post-payment status lookup by payment reference."""
+    campaign_title = serializers.SerializerMethodField()
+    campaign_slug = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Donation
+        fields = ['status', 'amount', 'currency', 'campaign_title', 'campaign_slug', 'source_url']
+
+    def get_campaign_title(self, obj):
+        return obj.campaign.title if obj.campaign_id else None
+
+    def get_campaign_slug(self, obj):
+        return obj.campaign.slug if obj.campaign_id else None
+
+
 class DonationCreateSerializer(serializers.ModelSerializer):
     # Exactly one of these two must be given -- see validate() below.
     # Both write-only/optional at the field level; the exactly-one rule is
