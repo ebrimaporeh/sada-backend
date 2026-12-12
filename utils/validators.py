@@ -76,7 +76,10 @@ def validate_image_file(file) -> None:
     from constants.base import MAX_AVATAR_SIZE_BYTES, ALLOWED_AVATAR_TYPES
     if file.size > MAX_AVATAR_SIZE_BYTES:
         raise ValidationError(f'File size must not exceed {MAX_AVATAR_SIZE_BYTES // (1024*1024)} MB.')
-    if file.content_type not in ALLOWED_AVATAR_TYPES:
+    # Not every file has a client-declared type (e.g. a fetched Google avatar);
+    # the real format check is the Pillow `formats=` whitelist at decode time.
+    content_type = getattr(file, 'content_type', None)
+    if content_type is not None and content_type not in ALLOWED_AVATAR_TYPES:
         raise ValidationError(f'Unsupported file type. Allowed: {", ".join(ALLOWED_AVATAR_TYPES)}.')
 
 

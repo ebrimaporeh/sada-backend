@@ -24,7 +24,7 @@ class UserAdmin(BaseUserAdmin):
         readonly = super().get_readonly_fields(request, obj)
         if request.user.is_superuser:
             return readonly
-        return (*readonly, 'is_superuser', 'is_staff', 'role')
+        return (*readonly, 'is_superuser', 'is_staff', 'role', 'groups', 'user_permissions')
 
     add_fieldsets = (
         (None, {

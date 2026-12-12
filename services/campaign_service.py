@@ -321,6 +321,9 @@ def update_campaign_media(campaign, cover_file=None, gallery_files=None):
     from django.db.models import Max
     from services.image_compression import process_image
 
+    from services.image_compression import check_file_count
+    check_file_count(gallery_files)
+
     if cover_file:
         compressed_cover = process_image(cover_file, profile='campaign_cover')
         campaign.cover_image = compressed_cover
@@ -366,6 +369,8 @@ def delete_campaign_image(user, slug, image_id):
 def add_campaign_update(campaign, user, title, content, images=None):
     from apps.campaigns.models import CampaignUpdate, CampaignUpdateImage
     from services.image_compression import process_image
+    from services.image_compression import check_file_count
+    check_file_count(images)
     update = CampaignUpdate.objects.create(
         campaign=campaign,
         posted_by=user,
@@ -388,7 +393,8 @@ def add_campaign_update(campaign, user, title, content, images=None):
 def update_campaign_update(campaign, update_id, user, title=None, content=None, images=None, images_to_remove=None):
     from apps.campaigns.models import CampaignUpdate, CampaignUpdateImage
     from django.shortcuts import get_object_or_404
-    from services.image_compression import process_image
+    from services.image_compression import check_file_count, process_image
+    check_file_count(images)
     update = get_object_or_404(CampaignUpdate, id=update_id, campaign=campaign)
     if update.posted_by != user:
         raise PermissionError('You can only edit your own updates.')

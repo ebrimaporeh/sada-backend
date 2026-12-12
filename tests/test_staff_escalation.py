@@ -110,7 +110,7 @@ class UserAdminReadonlyTest(TestCase):
         return set(self.model_admin.get_readonly_fields(request))
 
     def test_staff_non_superuser_cannot_edit_privilege_fields(self):
-        self.assertTrue({'is_superuser', 'is_staff', 'role'} <= self._readonly(is_staff=True))
+        self.assertTrue({'is_superuser', 'is_staff', 'role', 'groups', 'user_permissions'} <= self._readonly(is_staff=True))
 
     def test_superuser_can_edit_them(self):
-        self.assertFalse({'is_superuser', 'is_staff', 'role'} & self._readonly(is_staff=True, is_superuser=True))
+        self.assertFalse({'is_superuser', 'is_staff', 'role', 'groups', 'user_permissions'} & self._readonly(is_staff=True, is_superuser=True))
