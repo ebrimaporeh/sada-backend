@@ -172,11 +172,12 @@ REST_FRAMEWORK = {
         'user': config('API_RATE_LIMIT_USER', default='1000/hour'),
     },
     'EXCEPTION_HANDLER': 'utils.exceptions.custom_exception_handler',
-    # Number of trusted reverse-proxy hops in front of the app. 0 = trust
-    # nothing and key throttles on REMOTE_ADDR (right for dev/test, where
-    # there is no proxy). Production overrides this; see settings/production.py.
-    'NUM_PROXIES': 0,
 }
+
+# Shared secret that a Cloudflare Transform Rule adds to every request as the
+# X-Origin-Verify header. utils/client_ip.py trusts CF-Connecting-IP only when
+# the header matches. Empty (dev/test) = never trust it; production requires it.
+CLOUDFLARE_ORIGIN_SECRET = config('CLOUDFLARE_ORIGIN_SECRET', default='')
 
 # Anti-abuse throttles (throttling/base.py) no-op when this is True. It is
 # deliberately NOT derived from DEBUG: production refuses to boot with DEBUG

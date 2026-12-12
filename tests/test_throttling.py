@@ -55,8 +55,10 @@ class LoginThrottleTest(APITestCase):
         self.assertTrue(settings.THROTTLE_BYPASS)
 
 
-@override_settings(THROTTLE_BYPASS=False, REST_FRAMEWORK={
-    **settings.REST_FRAMEWORK, 'NUM_PROXIES': 1})
+SECRET = 's3cret-' + 'x' * 40
+
+
+@override_settings(THROTTLE_BYPASS=False, CLOUDFLARE_ORIGIN_SECRET=SECRET)
 class ProxyAndEmailThrottleTest(APITestCase):
     def setUp(self):
         cache.clear()
@@ -66,30 +68,44 @@ class ProxyAndEmailThrottleTest(APITestCase):
         return self.client.post('/api/v1/auth/login/', {'email': email, 'password': 'wrong'},
                                 format='json', **extra)
 
-    def test_spoofed_forwarded_for_does_not_reset_the_ip_limit(self):
-        # Client-supplied left-hand XFF entries change per request; the one
-        # trusted hop's entry (rightmost) stays the same, so the limit holds.
+    def _cf(self, ip, verified=True):
+        extra = {'HTTP_CF_CONNECTING_IP': ip}
+        if verified:
+            extra['HTTP_X_ORIGIN_VERIFY'] = SECRET
+        return extra
+
+    def test_forged_cf_header_without_the_secret_does_not_reset_the_ip_limit(self):
+        # Everything without the secret is keyed on REMOTE_ADDR, whatever
+        # CF-Connecting-IP / X-Forwarded-For claim.
         for i in range(10):
-            self._attempt(email=f'u{i}@example.com', HTTP_X_FORWARDED_FOR=f'6.6.6.{i}, 203.0.113.9')
-        response = self._attempt(email='another@example.com', HTTP_X_FORWARDED_FOR='7.7.7.7, 203.0.113.9')
+            self._attempt(email=f'u{i}@example.com', HTTP_X_FORWARDED_FOR=f'6.6.6.{i}', **self._cf(f'7.7.7.{i}', verified=False))
+        response = self._attempt(email='another@example.com', **self._cf('8.8.8.8', verified=False))
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_verified_requests_are_throttled_per_real_client_ip(self):
+        for i in range(10):
+            self._attempt(email=f'u{i}@example.com', **self._cf('179.64.95.155'))
+        blocked = self._attempt(email='another@example.com', **self._cf('179.64.95.155'))
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        other = self._attempt(email='another@example.com', **self._cf('197.234.1.1'))
+        self.assertNotEqual(other.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
     def test_per_email_limit_holds_across_ips(self):
         for i in range(10):
-            self._attempt(HTTP_X_FORWARDED_FOR=f'198.51.100.{i}')
-        response = self._attempt(HTTP_X_FORWARDED_FOR='198.51.100.200')
+            self._attempt(**self._cf(f'198.51.100.{i}'))
+        response = self._attempt(**self._cf('198.51.100.200'))
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
     def test_per_email_key_ignores_case_and_whitespace(self):
         for i in range(10):
-            self._attempt(email=' Victim@Example.com ', HTTP_X_FORWARDED_FOR=f'198.51.100.{i}')
-        response = self._attempt(HTTP_X_FORWARDED_FOR='198.51.100.201')
+            self._attempt(email=' Victim@Example.com ', **self._cf(f'198.51.100.{i}'))
+        response = self._attempt(**self._cf('198.51.100.201'))
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
     def test_other_accounts_are_unaffected_by_one_accounts_limit(self):
         for i in range(10):
-            self._attempt(HTTP_X_FORWARDED_FOR=f'198.51.100.{i}')
-        response = self._attempt(email='someone-else@example.com', HTTP_X_FORWARDED_FOR='198.51.100.202')
+            self._attempt(**self._cf(f'198.51.100.{i}'))
+        response = self._attempt(email='someone-else@example.com', **self._cf('198.51.100.202'))
         self.assertNotEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
     def test_missing_email_does_not_crash_the_throttle(self):
@@ -184,12 +200,13 @@ class ProductionSettingsTest(APITestCase):
                      'CORS_ALLOWED_ORIGINS': 'https://example.com', 'ALLOWED_HOSTS': 'example.com',
                      'SUPABASE_VERIFICATION_BUCKET': 'private-bucket',
                      'REDIS_URL': 'redis://localhost:6379/0',
+                     'CLOUDFLARE_ORIGIN_SECRET': 'p' * 40,
                      'DEBUG': 'False',  # explicit: a local .env may set DEBUG=True
                      **env})
         return subprocess.run(
             [sys.executable, '-c', 'import django; django.setup(); from django.conf import settings; '
              'print(settings.DEBUG, settings.THROTTLE_BYPASS, settings.CACHES["default"]["BACKEND"], '
-             'settings.REST_FRAMEWORK["NUM_PROXIES"])'],
+             'len(settings.CLOUDFLARE_ORIGIN_SECRET))'],
             cwd=Path(__file__).resolve().parent.parent, env=base, capture_output=True, text=True)
 
     def test_refuses_to_start_with_debug_true(self):
@@ -204,8 +221,14 @@ class ProductionSettingsTest(APITestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('REDIS_URL must be set in production', result.stderr)
 
-    def test_starts_with_debug_off_and_uses_redis_and_one_proxy(self):
+    def test_refuses_to_start_without_a_strong_origin_secret(self):
+        for value in ('', '   ', 'short-secret'):
+            result = self._import_production(CLOUDFLARE_ORIGIN_SECRET=value)
+            self.assertNotEqual(result.returncode, 0, repr(value))
+            self.assertIn('CLOUDFLARE_ORIGIN_SECRET must be set in production', result.stderr)
+
+    def test_starts_with_debug_off_redis_and_the_origin_secret(self):
         result = self._import_production()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(),
-                         'False False django.core.cache.backends.redis.RedisCache 1')
+                         'False False django.core.cache.backends.redis.RedisCache 40')

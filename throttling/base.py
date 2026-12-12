@@ -5,6 +5,8 @@ from django.conf import settings
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from decouple import config
 
+from utils.client_ip import get_client_ip
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,6 +21,11 @@ class FailOpenMixin:
     per-email login throttle and per-user throttles for authenticated
     requests). Use it if the IP seen by the app turns out to be a shared
     proxy address, where IP limits would lock out everyone at once."""
+
+    def get_ident(self, request):
+        # DRF's own get_ident parses X-Forwarded-For, which is wrong behind
+        # Cloudflare + Railway; use the verified client IP instead.
+        return get_client_ip(request)
 
     # False on throttles keyed on something other than the client IP.
     ip_keyed = True

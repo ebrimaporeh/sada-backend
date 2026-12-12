@@ -49,34 +49,56 @@ class RecordTermsAcceptanceTest(APITestCase):
         self.assertEqual(first.terms_version, second.terms_version)
 
 
+SECRET = 's3cret-' + 'x' * 40
+
+
+@override_settings(CLOUDFLARE_ORIGIN_SECRET=SECRET)
 class GetClientIpTest(APITestCase):
     def _request(self, **meta):
         return type('Req', (), {'META': meta})()
 
-    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 1})
-    def test_one_trusted_hop_uses_the_rightmost_forwarded_entry(self):
-        # A client-forged leading entry must not become the stored IP.
-        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4, 41.66.12.1', REMOTE_ADDR='10.0.0.1')
-        self.assertEqual(consent_service.get_client_ip(request), '41.66.12.1')
+    def test_trusts_cf_connecting_ip_with_the_matching_secret(self):
+        request = self._request(HTTP_CF_CONNECTING_IP='179.64.95.155', HTTP_X_ORIGIN_VERIFY=SECRET, REMOTE_ADDR='100.64.0.7')
+        self.assertEqual(consent_service.get_client_ip(request), '179.64.95.155')
 
-    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 2})
-    def test_two_trusted_hops(self):
-        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4, 41.66.12.1, 10.9.9.9', REMOTE_ADDR='10.0.0.1')
-        self.assertEqual(consent_service.get_client_ip(request), '41.66.12.1')
+    def test_ipv6_is_normalised(self):
+        request = self._request(HTTP_CF_CONNECTING_IP='2001:DB8::1', HTTP_X_ORIGIN_VERIFY=SECRET, REMOTE_ADDR='100.64.0.7')
+        self.assertEqual(consent_service.get_client_ip(request), '2001:db8::1')
 
-    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 0})
-    def test_zero_trusted_hops_ignores_the_header(self):
-        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4', REMOTE_ADDR='10.0.0.1')
+    def test_wrong_secret_falls_back_to_remote_addr_and_warns(self):
+        request = self._request(HTTP_CF_CONNECTING_IP='6.6.6.6', HTTP_X_ORIGIN_VERIFY='nope', REMOTE_ADDR='100.64.0.7')
+        with self.assertLogs('utils.client_ip', level='WARNING'):
+            self.assertEqual(consent_service.get_client_ip(request), '100.64.0.7')
+
+    def test_missing_secret_header_falls_back_and_warns(self):
+        request = self._request(HTTP_CF_CONNECTING_IP='6.6.6.6', REMOTE_ADDR='100.64.0.7')
+        with self.assertLogs('utils.client_ip', level='WARNING'):
+            self.assertEqual(consent_service.get_client_ip(request), '100.64.0.7')
+
+    def test_x_forwarded_for_is_never_used(self):
+        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4, 5.6.7.8', HTTP_X_ORIGIN_VERIFY=SECRET,
+                                HTTP_CF_CONNECTING_IP='179.64.95.155', REMOTE_ADDR='100.64.0.7')
+        self.assertEqual(consent_service.get_client_ip(request), '179.64.95.155')
+        request = self._request(HTTP_X_FORWARDED_FOR='1.2.3.4, 5.6.7.8', REMOTE_ADDR='100.64.0.7')
+        with self.assertLogs('utils.client_ip', level='WARNING'):
+            self.assertEqual(consent_service.get_client_ip(request), '100.64.0.7')
+
+    def test_verified_request_with_a_garbage_cf_header_uses_remote_addr(self):
+        request = self._request(HTTP_CF_CONNECTING_IP='not-an-ip', HTTP_X_ORIGIN_VERIFY=SECRET, REMOTE_ADDR='100.64.0.7')
+        with self.assertLogs('utils.client_ip', level='WARNING'):
+            self.assertEqual(consent_service.get_client_ip(request), '100.64.0.7')
+
+    def test_non_ascii_secret_header_does_not_crash(self):
+        request = self._request(HTTP_CF_CONNECTING_IP='6.6.6.6', HTTP_X_ORIGIN_VERIFY='sécret', REMOTE_ADDR='100.64.0.7')
+        with self.assertLogs('utils.client_ip', level='WARNING'):
+            self.assertEqual(consent_service.get_client_ip(request), '100.64.0.7')
+
+    @override_settings(CLOUDFLARE_ORIGIN_SECRET='')
+    def test_with_no_secret_configured_the_header_is_never_trusted(self):
+        request = self._request(HTTP_CF_CONNECTING_IP='6.6.6.6', HTTP_X_ORIGIN_VERIFY='', REMOTE_ADDR='10.0.0.1')
         self.assertEqual(consent_service.get_client_ip(request), '10.0.0.1')
-
-    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 1})
-    def test_falls_back_to_remote_addr_without_the_header(self):
-        self.assertEqual(consent_service.get_client_ip(self._request(REMOTE_ADDR='10.0.0.1')), '10.0.0.1')
-
-    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, 'NUM_PROXIES': 1})
-    def test_shorter_header_than_hops_uses_the_leftmost(self):
-        request = self._request(HTTP_X_FORWARDED_FOR='41.66.12.1', REMOTE_ADDR='10.0.0.1')
-        self.assertEqual(consent_service.get_client_ip(request), '41.66.12.1')
+        request = self._request(HTTP_CF_CONNECTING_IP='6.6.6.6', HTTP_X_ORIGIN_VERIFY='anything', REMOTE_ADDR='10.0.0.1')
+        self.assertEqual(consent_service.get_client_ip(request), '10.0.0.1')
 
 
 class RegisterViewConsentTest(APITestCase):
