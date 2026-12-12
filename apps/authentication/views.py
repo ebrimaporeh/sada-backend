@@ -1,10 +1,13 @@
+from django.conf import settings
+from django.middleware.csrf import get_token
 from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework_simplejwt.views import TokenRefreshView
 from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from drf_spectacular.utils import extend_schema
 
 from services import auth_service, consent_service
@@ -16,6 +19,7 @@ from services import step_up_service
 from throttling.base import (
     LoginThrottle, LoginEmailThrottle, RegisterThrottle, ResendVerificationThrottle, PasswordResetRequestThrottle, StepUpRequestThrottle,
 )
+from .cookies import clear_auth_cookies, cookies_enabled, set_auth_cookies
 from .serializers import (
     RegisterSerializer, LoginSerializer, ChangePasswordSerializer, GoogleOAuthSerializer,
     SetPasswordSerializer, RequestPasswordResetSerializer, StepUpRequestSerializer, SafeTokenRefreshSerializer,
@@ -57,7 +61,7 @@ class LoginView(APIView):
             password=serializer.validated_data['password'],
         )
         audit_service.log(user, AuditLog.Action.USER_LOGGED_IN, user, f'{user.full_name} logged in')
-        return Response({
+        response = Response({
             'success': True,
             'message': 'Login successful.',
             'data': {
@@ -65,11 +69,60 @@ class LoginView(APIView):
                 'tokens': tokens,
             },
         })
+        if cookies_enabled():
+            set_auth_cookies(response, access=tokens['access'], refresh=tokens['refresh'])
+        return response
 
 
 @extend_schema(tags=['Authentication'])
 class SafeTokenRefreshView(TokenRefreshView):
+    """Bearer mode (refresh token in the body) returns the new tokens in the
+    body, as always. With AUTH_COOKIES_ENABLED the new tokens are also set as
+    cookies, and a refresh that came from the refresh *cookie* (no body
+    token) returns no tokens in the body at all, so a script can't read them."""
     serializer_class = SafeTokenRefreshSerializer
+
+    def post(self, request, *args, **kwargs):
+        if not cookies_enabled():
+            return super().post(request, *args, **kwargs)
+
+        body_refresh = request.data.get('refresh')
+        from_cookie = not body_refresh
+        data = {'refresh': request.COOKIES.get(settings.AUTH_REFRESH_COOKIE_NAME, '')} if from_cookie else request.data
+        serializer = self.get_serializer(data=data)
+        try:
+            try:
+                serializer.is_valid(raise_exception=True)
+            except TokenError as e:
+                raise InvalidToken(e.args[0])
+        except APIException as exc:
+            response = self.handle_exception(exc)
+            if from_cookie and response.status_code == status.HTTP_401_UNAUTHORIZED:
+                clear_auth_cookies(response)
+            return response
+
+        tokens = serializer.validated_data
+        if from_cookie:
+            response = Response({'success': True, 'message': 'Session refreshed.'})
+        else:
+            response = Response(tokens, status=status.HTTP_200_OK)
+        set_auth_cookies(response, access=tokens.get('access'), refresh=tokens.get('refresh'))
+        return response
+
+
+@extend_schema(tags=['Authentication'])
+class CsrfTokenView(APIView):
+    """Hands the SPA a CSRF token in the body (it can't read this host's
+    cookies) and sets the matching `csrftoken` cookie. Send the token back as
+    `X-CSRFToken` on unsafe requests made with cookie auth."""
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    @extend_schema(responses={200: None})
+    def get(self, request):
+        response = Response({'success': True, 'data': {'csrfToken': get_token(request)}})
+        response['Cache-Control'] = 'no-store'
+        return response
 
 
 @extend_schema(tags=['Authentication'])
@@ -78,17 +131,22 @@ class LogoutView(APIView):
 
     def post(self, request):
         refresh_token = request.data.get('refresh')
+        if not refresh_token and cookies_enabled():
+            refresh_token = request.COOKIES.get(settings.AUTH_REFRESH_COOKIE_NAME)
         if not refresh_token:
-            return Response(
+            response = Response(
                 {'success': False, 'message': 'Refresh token required.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        try:
-            token = RefreshToken(refresh_token)
-            token.blacklist()
-        except TokenError:
-            pass
-        return Response({'success': True, 'message': 'Logged out successfully.'})
+        else:
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except TokenError:
+                pass
+            response = Response({'success': True, 'message': 'Logged out successfully.'})
+        if cookies_enabled():
+            clear_auth_cookies(response)
+        return response
 
 
 @extend_schema(tags=['Authentication'])
@@ -106,7 +164,10 @@ class ChangePasswordView(APIView):
         )
         # Every earlier refresh token was just revoked; this caller gets a
         # fresh pair so their own session carries on.
-        return Response({'success': True, 'message': 'Password changed successfully.', 'data': {'tokens': tokens}})
+        response = Response({'success': True, 'message': 'Password changed successfully.', 'data': {'tokens': tokens}})
+        if cookies_enabled():
+            set_auth_cookies(response, access=tokens['access'], refresh=tokens['refresh'])
+        return response
 
 
 @extend_schema(tags=['Authentication'])
@@ -120,7 +181,10 @@ class SetPasswordView(APIView):
         serializer = SetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         tokens = auth_service.set_password(user=request.user, new_password=serializer.validated_data['new_password'])
-        return Response({'success': True, 'message': 'Password set successfully.', 'data': {'tokens': tokens}})
+        response = Response({'success': True, 'message': 'Password set successfully.', 'data': {'tokens': tokens}})
+        if cookies_enabled():
+            set_auth_cookies(response, access=tokens['access'], refresh=tokens['refresh'])
+        return response
 
 
 @extend_schema(tags=['Authentication'])
@@ -219,7 +283,7 @@ class GoogleOAuthView(APIView):
         # Generate JWT tokens
         tokens = auth_service._get_tokens_for_user(user)
 
-        return Response({
+        response = Response({
             'success': True,
             'message': 'Login successful via Google.',
             'data': {
@@ -227,6 +291,9 @@ class GoogleOAuthView(APIView):
                 'tokens': tokens,
             },
         }, status=status.HTTP_200_OK)
+        if cookies_enabled():
+            set_auth_cookies(response, access=tokens['access'], refresh=tokens['refresh'])
+        return response
 
 
 @extend_schema(tags=['Authentication'])

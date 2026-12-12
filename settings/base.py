@@ -146,11 +146,30 @@ SIMPLE_JWT = {
     'TOKEN_TYPE_CLAIM': 'token_type',
 }
 
+# ─── Cookie auth (Stage 1 of the cookie-auth migration) ─────────────────────
+# With AUTH_COOKIES_ENABLED off (the default) nothing below has any effect and
+# auth behaves exactly as before. See docs/security-audit.md section 5.
+# Cookies are host-only (no Domain). The `__Host-` prefix makes browsers
+# require Secure + Path=/ + no Domain, so don't set AUTH_COOKIE_SECURE=False
+# without also renaming AUTH_ACCESS_COOKIE_NAME.
+
+AUTH_COOKIES_ENABLED = config('AUTH_COOKIES_ENABLED', default=False, cast=bool)
+AUTH_ACCESS_COOKIE_NAME = config('AUTH_ACCESS_COOKIE_NAME', default='__Host-dl_access')
+AUTH_REFRESH_COOKIE_NAME = config('AUTH_REFRESH_COOKIE_NAME', default='__Secure-dl_refresh')
+AUTH_ACCESS_COOKIE_PATH = '/'
+AUTH_REFRESH_COOKIE_PATH = '/api/v1/auth/'
+AUTH_COOKIE_SECURE = config('AUTH_COOKIE_SECURE', default=True, cast=bool)
+AUTH_COOKIE_SAMESITE = config('AUTH_COOKIE_SAMESITE', default='Lax')
+
+# Origins Django accepts for cookie-authenticated unsafe requests (CSRF Origin
+# check). Production adds to this; see settings/production.py.
+CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default='https://dolelma.org', cast=Csv())
+
 # ─── DRF ─────────────────────────────────────────────────────────────────────
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'apps.authentication.authentication.CookieOrHeaderJWTAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -349,7 +368,7 @@ CORS_EXPOSE_HEADERS = ['Content-Type', 'X-CSRFToken']
 CORS_ALLOW_HEADERS = [
     'accept', 'accept-encoding', 'authorization', 'content-type',
     'dnt', 'origin', 'user-agent', 'x-csrftoken', 'x-requested-with',
-]
+]  # CORS_ALLOW_CREDENTIALS above is required for the SPA's cookie requests
 
 # ─── Internationalization ────────────────────────────────────────────────────
 
