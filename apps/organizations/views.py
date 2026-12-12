@@ -16,6 +16,7 @@ from .serializers import (
     OrganizationMembershipSerializer, UpdateMemberSerializer,
     OrganizationInvitationSerializer, InvitationCreateSerializer,
     AdminOrganizationListSerializer, OrganizationPublicSerializer, OrganizationUpdateSerializer,
+    TransferOwnershipSerializer,
 )
 import services.organization_service as organization_service
 import services.donation_service as donation_service
@@ -149,10 +150,15 @@ class OrganizationDonationListView(APIView):
 class TransferOwnershipView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=TransferOwnershipSerializer)
     def post(self, request, pk):
         organization = get_object_or_404(Organization, pk=pk)
-        new_owner = get_object_or_404(User, pk=request.data.get('user_id'))
-        organization_service.transfer_ownership(organization, request.user, new_owner)
+        serializer = TransferOwnershipSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        new_owner = get_object_or_404(User, pk=serializer.validated_data['user_id'])
+        organization_service.transfer_ownership(
+            organization, request.user, new_owner, serializer.validated_data.get('password', ''),
+        )
         audit_service.log(
             request.user, AuditLog.Action.ORGANIZATION_OWNERSHIP_TRANSFERRED, organization,
             f'{request.user.full_name} transferred ownership of "{organization.organization_name}" to {new_owner.full_name}',

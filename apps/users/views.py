@@ -419,6 +419,16 @@ class OrganizationChangeRequestSubmitView(APIView):
         )
 
 
+@extend_schema(tags=['Verification'], summary="Cancel a pending change request (Owner only)")
+class CancelOrganizationChangeRequestView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        change_request = organization_change_service.cancel_change_request(str(pk), request.user)
+        out = OrganizationChangeRequestSerializer(change_request)
+        return Response({'success': True, 'message': 'Change request cancelled.', 'data': {'change_request': out.data}})
+
+
 @extend_schema(tags=['Verification'], summary="Confirm a proposed recovery email by the token sent to it")
 class ConfirmRecoveryEmailChangeView(APIView):
     """Public - the person clicking this link is proving control of the

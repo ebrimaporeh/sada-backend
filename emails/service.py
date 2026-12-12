@@ -43,12 +43,12 @@ class EmailService:
             context={'user': user},
         )
 
-    def send_password_reset_email(self, user, reset_url: str, to_email: str = None) -> bool:
-        # to_email overrides where the email goes (not user.email) for an
-        # organization resetting via a recovery email - the whole point of a
-        # recovery address is to work even when the primary inbox is down.
+    def send_password_reset_email(self, user, reset_url: str) -> bool:
+        # Always the account's own address: a reset link is a credential, and
+        # nothing a user (or an organization they belong to) can edit may
+        # redirect it somewhere else.
         return self._send(
-            to=to_email or user.email,
+            to=user.email,
             subject=f'Reset your {self._site_name()} password',
             template='emails/password_reset.html',
             context={'user': user, 'reset_url': reset_url},
@@ -280,6 +280,55 @@ class EmailService:
                 'organization_name': change_request.organization.organization_name,
                 'field_label': change_request.get_field_name_display(),
                 'confirm_url': confirm_url,
+            },
+        )
+
+    def send_recovery_email_change_notice_email(self, change_request) -> bool:
+        """Heads-up that a recovery email is about to change, sent to the Owner
+        and to each address currently on file -- the people who'd want to
+        object. The proposed address gets its own confirmation email instead."""
+        organization = change_request.organization
+        owner_emails = [
+            m.user.email for m in organization.memberships.filter(role__name='Owner').select_related('user')
+        ]
+        recipients, seen = [], set()
+        for address in [*owner_emails, change_request.submitted_by.email,
+                        organization.recovery_email_1, organization.recovery_email_2]:
+            if address and address.lower() not in seen:
+                seen.add(address.lower())
+                recipients.append(address)
+
+        settings_url = f'{settings.FRONTEND_URL.rstrip("/")}/organizations/{organization.id}/settings'
+        sent_all = True
+        for to in recipients:
+            sent_all = self._send(
+                to=to,
+                subject=f'A recovery email for {organization.organization_name} is being changed',
+                template='emails/recovery_email_change_notice.html',
+                context={
+                    'organization_name': organization.organization_name,
+                    'field_label': change_request.get_field_name_display(),
+                    'current_value': change_request.current_value,
+                    'proposed_value': change_request.proposed_value,
+                    'requested_by': change_request.submitted_by.full_name or change_request.submitted_by.email,
+                    'settings_url': settings_url,
+                },
+            ) and sent_all
+        return sent_all
+
+    def send_organization_ownership_transferred_email(self, user, organization, other_user, became_owner: bool) -> bool:
+        return self._send(
+            to=user.email,
+            subject=(
+                f'You are now the Owner of {organization.organization_name}' if became_owner
+                else f'Ownership of {organization.organization_name} was transferred'
+            ),
+            template='emails/organization_ownership_transferred.html',
+            context={
+                'user_name': user.full_name or user.email,
+                'organization_name': organization.organization_name,
+                'other_name': other_user.full_name or other_user.email,
+                'became_owner': became_owner,
             },
         )
 

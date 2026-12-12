@@ -1,0 +1,21 @@
+{% extends "emails/base.html" %}
+
+{% block subject %}Ownership of {{ organization_name }} was transferred{% endblock %}
+
+{% block content %}
+{% if became_owner %}
+<h2 style="margin: 0 0 4px; color: #18181b; font-size: 20px;">You are now the Owner</h2>
+<p>Hi {{ user_name }},</p>
+<p>
+  {{ other_name }} transferred ownership of <strong>{{ organization_name }}</strong> on {{ site_name }} to you.
+  You now have full control of the organization, including its campaigns, funds and members.
+</p>
+{% else %}
+<h2 style="margin: 0 0 4px; color: #18181b; font-size: 20px;">Ownership was transferred</h2>
+<p>Hi {{ user_name }},</p>
+<p>
+  Ownership of <strong>{{ organization_name }}</strong> on {{ site_name }} was transferred to {{ other_name }},
+  and you are now a regular member. If you didn't do this, contact {{ site_name }} support immediately.
+</p>
+{% endif %}
+{% endblock %}

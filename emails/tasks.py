@@ -27,6 +27,9 @@ def send_welcome_email_task(self, user_id):
 
 @shared_task(**RETRY_KWARGS)
 def send_password_reset_email_task(self, user_id, reset_url, to_email=None):
+    # to_email is ignored: tasks queued before recovery emails stopped being
+    # reset destinations may still carry it, and a reset link only ever goes
+    # to the account's own address.
     from apps.users.models import User
     from emails.service import email_service
     try:
@@ -35,7 +38,7 @@ def send_password_reset_email_task(self, user_id, reset_url, to_email=None):
         logger.warning('send_password_reset_email_task: user %s not found', user_id)
         return
     _retry_on_failure(
-        self, email_service.send_password_reset_email(user, reset_url, to_email),
+        self, email_service.send_password_reset_email(user, reset_url),
         f'password reset email to user {user_id}',
     )
 
@@ -308,6 +311,40 @@ def send_organization_member_removed_email_task(self, user_id, organization_id):
         self, email_service.send_organization_member_removed_email(user, organization),
         f'organization member removed email for user {user_id}',
     )
+
+
+@shared_task(**RETRY_KWARGS)
+def send_recovery_email_change_notice_email_task(self, request_id):
+    from apps.users.models import OrganizationChangeRequest
+    from emails.service import email_service
+    try:
+        change_request = OrganizationChangeRequest.objects.select_related('submitted_by', 'organization').get(pk=request_id)
+    except OrganizationChangeRequest.DoesNotExist:
+        logger.warning('send_recovery_email_change_notice_email_task: request %s not found', request_id)
+        return
+    _retry_on_failure(
+        self, email_service.send_recovery_email_change_notice_email(change_request),
+        f'recovery email change notice for request {request_id}',
+    )
+
+
+@shared_task(**RETRY_KWARGS)
+def send_organization_ownership_transferred_email_task(self, organization_id, old_owner_id, new_owner_id):
+    from apps.users.models import Organization, User
+    from emails.service import email_service
+    try:
+        organization = Organization.objects.get(pk=organization_id)
+        old_owner = User.objects.get(pk=old_owner_id)
+        new_owner = User.objects.get(pk=new_owner_id)
+    except (Organization.DoesNotExist, User.DoesNotExist):
+        logger.warning('send_organization_ownership_transferred_email_task: %s / %s / %s not found', organization_id, old_owner_id, new_owner_id)
+        return
+    # Both always attempted -- one failing mustn't suppress the other.
+    results = [
+        email_service.send_organization_ownership_transferred_email(old_owner, organization, new_owner, became_owner=False),
+        email_service.send_organization_ownership_transferred_email(new_owner, organization, old_owner, became_owner=True),
+    ]
+    _retry_on_failure(self, all(results), f'ownership transfer notice for organization {organization_id}')
 
 
 @shared_task(**RETRY_KWARGS)

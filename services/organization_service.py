@@ -7,6 +7,8 @@ RBAC in permissions/roles.py (Django Group/Permission-backed, global). See
 apps/organizations/models.py's docstrings for why the mechanism differs
 even though the shape (DB-backed roles holding resource grants) is the same.
 """
+from datetime import timedelta
+
 from django.conf import settings
 from django.core import signing
 from django.core.exceptions import ValidationError, PermissionDenied
@@ -25,6 +27,17 @@ DEFAULT_MEMBER_PERMISSIONS = [OrganizationPermission.CREATE_CAMPAIGN]
 
 INVITATION_SALT = 'organization-invitation'
 INVITATION_MAX_AGE = 60 * 60 * 24 * 14  # 14 days
+
+# Only the Owner can hand these out, through a role or an assignment: each one
+# is enough, on its own, to move money or redirect the organization's recovery
+# channels. Without this, a member holding just manage_members could build a
+# role with everything and assign it to themselves. One constant on purpose --
+# every grant path below goes through _require_can_grant.
+OWNER_ONLY_PERMISSIONS = frozenset({
+    OrganizationPermission.MANAGE_MEMBERS.value,
+    OrganizationPermission.MANAGE_ORGANIZATION.value,
+    OrganizationPermission.WITHDRAW_FUNDS.value,
+})
 
 
 def get_membership(user: User, organization: Organization) -> OrganizationMembership | None:
@@ -71,6 +84,37 @@ def require_permission(user: User, organization: Organization, permission: str) 
     if permission not in membership.role.permissions:
         raise PermissionDenied(f"You don't have permission to do this for {organization.organization_name}.")
     return membership
+
+
+def require_owner(user: User, organization: Organization) -> OrganizationMembership:
+    membership = get_membership(user, organization)
+    if membership is None:
+        raise PermissionDenied('You are not a member of this organization.')
+    if membership.role.name != OWNER_ROLE_NAME:
+        raise PermissionDenied('Only the Owner can do this.')
+    return membership
+
+
+def _require_can_grant(actor_membership: OrganizationMembership, permissions) -> None:
+    """The actor may only hand out permissions they hold themselves, and never
+    the OWNER_ONLY_PERMISSIONS unless they are the Owner."""
+    if actor_membership.role.name == OWNER_ROLE_NAME:
+        return
+    requested = set(permissions)
+    reserved = requested & OWNER_ONLY_PERMISSIONS
+    if reserved:
+        labels = ', '.join(sorted(OrganizationPermission(p).label for p in reserved))
+        raise PermissionDenied(f'Only the Owner can grant: {labels}.')
+    beyond = requested - set(actor_membership.role.permissions)
+    if beyond:
+        labels = ', '.join(sorted(OrganizationPermission(p).label for p in beyond))
+        raise PermissionDenied(f"You can't grant permissions you don't have: {labels}.")
+
+
+def _cancel_pending_invitations_by(organization: Organization, user: User) -> None:
+    OrganizationInvitation.objects.filter(
+        organization=organization, invited_by=user, status=OrganizationInvitation.Status.PENDING,
+    ).delete()
 
 
 # ─── Organizations ──────────────────────────────────────────────────────────
@@ -180,10 +224,12 @@ def create_organization(
     except OrganizationType.DoesNotExist:
         raise ValidationError('That organization type is not currently available.')
 
+    # Recovery emails aren't written here: an address nobody has proven
+    # control of is just a name typed into a form. They go through the same
+    # confirmation-link flow as a later change (below, once the Owner exists).
     organization = Organization.objects.create(
         organization_name=organization_name, organization_type=organization_type,
-        created_by=creator,
-        phone=phone, phone_2=phone_2, recovery_email_1=recovery_email_1, recovery_email_2=recovery_email_2,
+        created_by=creator, phone=phone, phone_2=phone_2,
     )
     owner_role = OrganizationRole.objects.create(
         organization=organization, name=OWNER_ROLE_NAME, permissions=list(ALL_ORGANIZATION_PERMISSIONS),
@@ -195,6 +241,15 @@ def create_organization(
     # person to reach the moment the org exists, not just once someone
     # bothers to fill in a "contact person" field.
     OrganizationMembership.objects.create(user=creator, organization=organization, role=owner_role, is_contact_person=True)
+
+    from services import organization_change_service
+    proposed = []
+    for field_name, address in (('recovery_email_1', recovery_email_1), ('recovery_email_2', recovery_email_2)):
+        address = (address or '').strip()
+        if address and address.lower() not in [a.lower() for _, a in proposed]:
+            proposed.append((field_name, address))
+    for field_name, address in proposed:
+        organization_change_service.submit_change_request(organization, creator, field_name, address)
     return organization
 
 
@@ -226,12 +281,13 @@ def get_roles(organization: Organization) -> 'QuerySet[OrganizationRole]':
 
 
 def create_role(organization: Organization, actor: User, name: str, permissions: list) -> OrganizationRole:
-    require_permission(actor, organization, OrganizationPermission.MANAGE_MEMBERS)
+    actor_membership = require_permission(actor, organization, OrganizationPermission.MANAGE_MEMBERS)
     if name in (OWNER_ROLE_NAME, DEFAULT_MEMBER_ROLE_NAME):
         raise ValidationError(f'"{name}" is a reserved role name.')
     invalid = set(permissions) - set(ALL_ORGANIZATION_PERMISSIONS)
     if invalid:
         raise ValidationError(f'Unknown permission(s): {", ".join(sorted(invalid))}')
+    _require_can_grant(actor_membership, permissions)
     role = OrganizationRole(organization=organization, name=name, permissions=list(permissions))
     role.full_clean()
     role.save()
@@ -239,9 +295,11 @@ def create_role(organization: Organization, actor: User, name: str, permissions:
 
 
 def update_role(role: OrganizationRole, actor: User, name: str = None, permissions: list = None) -> OrganizationRole:
-    require_permission(actor, role.organization, OrganizationPermission.MANAGE_MEMBERS)
+    actor_membership = require_permission(actor, role.organization, OrganizationPermission.MANAGE_MEMBERS)
     if role.name == OWNER_ROLE_NAME:
         raise ValidationError('The Owner role cannot be edited.')
+    if actor_membership.role_id == role.id:
+        raise PermissionDenied("You can't edit the role you currently hold.")
     update_fields = []
     if name is not None and name != role.name:
         if name in (OWNER_ROLE_NAME, DEFAULT_MEMBER_ROLE_NAME):
@@ -252,6 +310,9 @@ def update_role(role: OrganizationRole, actor: User, name: str = None, permissio
         invalid = set(permissions) - set(ALL_ORGANIZATION_PERMISSIONS)
         if invalid:
             raise ValidationError(f'Unknown permission(s): {", ".join(sorted(invalid))}')
+        # Only what this edit *adds* is a grant -- removing a permission, or
+        # re-sending an unchanged list alongside a rename, never needs it.
+        _require_can_grant(actor_membership, set(permissions) - set(role.permissions))
         role.permissions = list(permissions)
         update_fields.append('permissions')
     if update_fields:
@@ -300,6 +361,9 @@ def remove_member(organization: Organization, actor: User, target_user: User) ->
             f'Transfer ownership of {organization.organization_name} to another member before removing this member.'
         )
     target_membership.delete()
+    # A removed member's pending invitations must not outlive their authority
+    # to have sent them.
+    _cancel_pending_invitations_by(organization, target_user)
 
     # Only when someone else removed them -- a member who just left
     # (removed themselves) doesn't need an email telling them what they
@@ -310,7 +374,7 @@ def remove_member(organization: Organization, actor: User, target_user: User) ->
 
 
 def change_member_role(organization: Organization, actor: User, target_user: User, new_role: OrganizationRole) -> OrganizationMembership:
-    require_permission(actor, organization, OrganizationPermission.MANAGE_MEMBERS)
+    actor_membership = require_permission(actor, organization, OrganizationPermission.MANAGE_MEMBERS)
     if new_role.organization_id != organization.id:
         raise ValidationError('That role does not belong to this organization.')
     target_membership = get_membership(target_user, organization)
@@ -318,33 +382,59 @@ def change_member_role(organization: Organization, actor: User, target_user: Use
         raise ValidationError('That user is not a member of this organization.')
     if target_membership.role.name == OWNER_ROLE_NAME or new_role.name == OWNER_ROLE_NAME:
         raise ValidationError('Use transfer_ownership to change who holds the Owner role.')
+    if target_user.id == actor.id:
+        raise PermissionDenied("You can't change your own role.")
+    _require_can_grant(actor_membership, new_role.permissions)
     target_membership.role = new_role
     target_membership.save(update_fields=['role'])
+    if OrganizationPermission.MANAGE_MEMBERS not in new_role.permissions:
+        _cancel_pending_invitations_by(organization, target_user)
     return target_membership
 
 
-def transfer_ownership(organization: Organization, current_owner: User, new_owner: User) -> None:
+def transfer_ownership(organization: Organization, current_owner: User, new_owner: User, password: str = '') -> None:
     """Atomic swap: new_owner -> Owner role, current_owner -> the org's
     default Member role. Immediate, no accept step on the receiving end --
     the initiator is already the trusted current Owner, unlike an
-    invitation from a stranger."""
-    current_membership = get_membership(current_owner, organization)
-    if current_membership is None or current_membership.role.name != OWNER_ROLE_NAME:
-        raise PermissionDenied('Only the current owner can transfer ownership.')
-    new_membership = get_membership(new_owner, organization)
-    if new_membership is None:
-        raise ValidationError('The new owner must already be a member of this organization.')
-
-    owner_role = current_membership.role
-    fallback_role = organization.roles.filter(name=DEFAULT_MEMBER_ROLE_NAME).first()
-    if fallback_role is None:
-        raise ValidationError(f'{organization.organization_name} has no "{DEFAULT_MEMBER_ROLE_NAME}" role to fall back to.')
+    invitation from a stranger. Because it hands over everything at once,
+    it re-asks for the Owner's password (skipped, like account deletion, for
+    a Google-only account that has none) so a stolen session alone can't give
+    the organization away, and both people are emailed."""
+    if current_owner.id == new_owner.id:
+        raise ValidationError('You already own this organization.')
+    require_owner(current_owner, organization)
+    if current_owner.has_usable_password() and not current_owner.check_password(password or ''):
+        raise ValidationError('Incorrect password.')
 
     with transaction.atomic():
+        # Both rows locked up front, so two concurrent transfers can't each
+        # read "I'm the Owner" and leave two Owners behind.
+        locked = {
+            m.user_id: m for m in OrganizationMembership.objects.select_for_update().filter(
+                organization=organization, user_id__in=[current_owner.id, new_owner.id],
+            )
+        }
+        current_membership = locked.get(current_owner.id)
+        new_membership = locked.get(new_owner.id)
+        if current_membership is None or current_membership.role.name != OWNER_ROLE_NAME:
+            raise PermissionDenied('Only the current owner can transfer ownership.')
+        if new_membership is None:
+            raise ValidationError('The new owner must already be a member of this organization.')
+
+        owner_role = current_membership.role
+        fallback_role = organization.roles.filter(name=DEFAULT_MEMBER_ROLE_NAME).first()
+        if fallback_role is None:
+            raise ValidationError(f'{organization.organization_name} has no "{DEFAULT_MEMBER_ROLE_NAME}" role to fall back to.')
+
         current_membership.role = fallback_role
         current_membership.save(update_fields=['role'])
         new_membership.role = owner_role
         new_membership.save(update_fields=['role'])
+
+    from emails.tasks import send_organization_ownership_transferred_email_task
+    send_organization_ownership_transferred_email_task.delay(
+        str(organization.id), str(current_owner.id), str(new_owner.id),
+    )
 
 
 # ─── Invitations ─────────────────────────────────────────────────────────────
@@ -365,11 +455,12 @@ def generate_invitation_url(invitation: OrganizationInvitation) -> str:
 
 
 def invite_member(organization: Organization, actor: User, email: str, role: OrganizationRole) -> OrganizationInvitation:
-    require_permission(actor, organization, OrganizationPermission.MANAGE_MEMBERS)
+    actor_membership = require_permission(actor, organization, OrganizationPermission.MANAGE_MEMBERS)
     if role.organization_id != organization.id:
         raise ValidationError('That role does not belong to this organization.')
     if role.name == OWNER_ROLE_NAME:
         raise ValidationError('Ownership is granted by transfer, not invitation.')
+    _require_can_grant(actor_membership, role.permissions)
 
     email = email.strip().lower()
     if OrganizationMembership.objects.filter(organization=organization, user__email__iexact=email).exists():
@@ -391,9 +482,17 @@ def get_pending_invitations(organization: Organization) -> 'QuerySet[Organizatio
     return organization.invitations.filter(status=OrganizationInvitation.Status.PENDING).select_related('role', 'invited_by')
 
 
+def _invitation_cutoff():
+    return timezone.now() - timedelta(seconds=INVITATION_MAX_AGE)
+
+
 def get_my_invitations(user: User) -> 'QuerySet[OrganizationInvitation]':
+    # The serializer mints a fresh signed token on every listing, so the
+    # token's own max_age never expires an old invitation by itself -- the
+    # invitation's age has to, here and again at accept time.
     return OrganizationInvitation.objects.filter(
         email__iexact=user.email, status=OrganizationInvitation.Status.PENDING,
+        created_at__gte=_invitation_cutoff(),
     ).select_related('organization', 'role', 'invited_by')
 
 
@@ -416,12 +515,31 @@ def preview_invitation(token: str) -> OrganizationInvitation:
     return _decode_invitation_token(token)
 
 
+def _require_invitation_still_valid(invitation: OrganizationInvitation) -> None:
+    """An invitation is the inviter's grant of a role, so it is only as good as
+    the inviter's authority *now*, not when it was sent: someone removed or
+    demoted since can't leave behind a way into the organization."""
+    expired_message = 'This invitation has expired. Ask the organization to send a new one.'
+    if invitation.created_at < _invitation_cutoff():
+        raise ValidationError(expired_message)
+    inviter_membership = (
+        get_membership(invitation.invited_by, invitation.organization) if invitation.invited_by_id else None
+    )
+    if inviter_membership is None or OrganizationPermission.MANAGE_MEMBERS not in inviter_membership.role.permissions:
+        raise ValidationError(expired_message)
+    try:
+        _require_can_grant(inviter_membership, invitation.role.permissions)
+    except PermissionDenied:
+        raise ValidationError(expired_message)
+
+
 def accept_invitation(token: str, user: User) -> OrganizationMembership:
     invitation = _decode_invitation_token(token)
     if invitation.status != OrganizationInvitation.Status.PENDING:
         raise ValidationError('This invitation has already been responded to.')
     if invitation.email.lower() != user.email.lower():
         raise ValidationError('This invitation was sent to a different email address than your account.')
+    _require_invitation_still_valid(invitation)
 
     with transaction.atomic():
         invitation.status = OrganizationInvitation.Status.ACCEPTED
@@ -457,6 +575,11 @@ def resend_invitation(invitation: OrganizationInvitation, actor: User) -> Organi
     require_permission(actor, invitation.organization, OrganizationPermission.MANAGE_MEMBERS)
     if invitation.status != OrganizationInvitation.Status.PENDING:
         raise ValidationError('This invitation has already been responded to.')
+    if invitation.created_at < _invitation_cutoff():
+        # Resending an expired invitation is how an admin renews it; the
+        # age check runs off created_at, so renewing means restarting it.
+        invitation.created_at = timezone.now()
+        invitation.save(update_fields=['created_at'])
     from emails.tasks import send_organization_invitation_email_task
     send_organization_invitation_email_task.delay(str(invitation.id), generate_invitation_url(invitation))
     return invitation

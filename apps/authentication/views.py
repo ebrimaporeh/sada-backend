@@ -116,8 +116,9 @@ class SetPasswordView(APIView):
 @extend_schema(tags=['Authentication'])
 class RequestPasswordResetView(APIView):
     """Shadows django_rest_passwordreset's own request-token endpoint at the
-    same URL (see apps/authentication/urls.py) so an organization's recovery
-    emails work here too, with zero change for individual accounts."""
+    same URL (see apps/authentication/urls.py). Always answers 200 whether or
+    not the address has an account, so it can't be used to find out who is
+    registered; the link goes only to the account's own email."""
     permission_classes = [AllowAny]
     throttle_classes = [PasswordResetRequestThrottle]
 

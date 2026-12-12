@@ -2,6 +2,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.users.models import User, Organization, OrganizationChangeRequest
@@ -11,6 +12,11 @@ from apps.users.models import User, Organization, OrganizationChangeRequest
 # is the approval, not a staff member eyeballing a text field. Phone numbers
 # still go through the original admin-approval path below; only these two
 # fields use the token-based self-service one.
+#
+# Because nothing else reviews them, only the Owner may propose one, and the
+# Owner plus the addresses currently on file are told when one is proposed.
+# They are contact addresses (withdrawal and security notices): they can no
+# longer be used to sign in or to reset a password.
 EMAIL_FIELDS = {OrganizationChangeRequest.Field.RECOVERY_EMAIL_1, OrganizationChangeRequest.Field.RECOVERY_EMAIL_2}
 
 RECOVERY_EMAIL_CONFIRM_SALT = 'organization-recovery-email-confirm'
@@ -32,10 +38,15 @@ def submit_change_request(organization: Organization, submitted_by: User, field_
     defense-in-depth backstop, not the real authorization check."""
     if not organization.memberships.filter(user=submitted_by).exists():
         raise ValidationError('You must be a member of this organization to request this change.')
+    if field_name in EMAIL_FIELDS:
+        from services import organization_service
+        organization_service.require_owner(submitted_by, organization)
 
     current = getattr(organization, field_name, '') or ''
     if proposed_value == current:
         raise ValidationError('That is already the current value.')
+    if field_name in EMAIL_FIELDS:
+        _require_recovery_email_unclaimed(organization, proposed_value)
 
     if organization.change_requests.filter(
         field_name=field_name, status=OrganizationChangeRequest.Status.PENDING,
@@ -51,12 +62,43 @@ def submit_change_request(organization: Organization, submitted_by: User, field_
     )
 
     if field_name in EMAIL_FIELDS:
-        from emails.tasks import send_recovery_email_confirmation_email_task
+        from emails.tasks import send_recovery_email_confirmation_email_task, send_recovery_email_change_notice_email_task
         send_recovery_email_confirmation_email_task.delay(str(request.id), generate_recovery_email_confirm_url(request))
+        # Nothing to warn anyone about when there is no recovery address on
+        # file yet (a new organization's first one).
+        if organization.recovery_email_1 or organization.recovery_email_2:
+            send_recovery_email_change_notice_email_task.delay(str(request.id))
     else:
         from emails.tasks import send_new_organization_change_request_notification_task
         send_new_organization_change_request_notification_task.delay(str(request.id))
 
+    return request
+
+
+def _require_recovery_email_unclaimed(organization: Organization, address: str) -> None:
+    """One address, one organization: otherwise anyone could list a victim's
+    inbox as their own recovery contact and have it copied on their
+    withdrawal notices."""
+    taken = Organization.objects.exclude(pk=organization.pk).filter(
+        Q(recovery_email_1__iexact=address) | Q(recovery_email_2__iexact=address),
+    ).exists()
+    if taken:
+        raise ValidationError('That address is already registered as a recovery email for another organization.')
+
+
+def cancel_change_request(request_id: str, actor: User) -> OrganizationChangeRequest:
+    """The Owner withdrawing a pending request (their own, or one a member
+    raised before recovery emails became Owner-only). Reuses REJECTED rather
+    than adding a status, with the reason recording who stopped it."""
+    from services import organization_service
+
+    request = _get_pending(request_id)
+    organization_service.require_owner(actor, request.organization)
+    request.status = OrganizationChangeRequest.Status.REJECTED
+    request.rejection_reason = 'Cancelled by the organization Owner.'
+    request.reviewed_by = actor
+    request.reviewed_at = timezone.now()
+    request.save(update_fields=['status', 'rejection_reason', 'reviewed_by', 'reviewed_at'])
     return request
 
 
@@ -130,6 +172,7 @@ def confirm_recovery_email_change(token: str) -> OrganizationChangeRequest:
     request = _get_pending(request_id)
     if request.field_name not in EMAIL_FIELDS:
         raise ValidationError('This confirmation link is not valid for that type of change.')
+    _require_recovery_email_unclaimed(request.organization, request.proposed_value)
 
     _mark_approved(request, reviewed_by=None)
 

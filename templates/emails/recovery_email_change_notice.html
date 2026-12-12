@@ -1,0 +1,23 @@
+{% extends "emails/base.html" %}
+
+{% block subject %}A recovery email for {{ organization_name }} is being changed{% endblock %}
+
+{% block content %}
+<h2 style="margin: 0 0 4px; color: #18181b; font-size: 20px;">A recovery email is being changed</h2>
+<p>Hi,</p>
+
+<p>
+  {{ requested_by }} asked to change the <strong>{{ field_label }}</strong> for
+  <strong>{{ organization_name }}</strong> on {{ site_name }}{% if current_value %} from
+  <strong>{{ current_value }}</strong>{% endif %} to <strong>{{ proposed_value }}</strong>.
+</p>
+
+<p>
+  Nothing changes until the new address confirms the link we sent it. If you don't recognise this, the
+  organization's Owner can cancel it from Organization Settings:
+</p>
+
+<a href="{{ settings_url }}" class="btn">Open Organization Settings</a>
+
+<p class="muted">If you are not a member of {{ organization_name }}, please contact the organization directly. You are receiving this because your address is listed as a contact for it.</p>
+{% endblock %}

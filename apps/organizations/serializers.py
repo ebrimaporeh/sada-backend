@@ -134,6 +134,13 @@ class AdminOrganizationListSerializer(serializers.ModelSerializer):
         return obj.memberships.count()
 
 
+class TransferOwnershipSerializer(serializers.Serializer):
+    user_id = serializers.UUIDField()
+    # Not required at the field level: a Google-only account has no password
+    # to give. transfer_ownership enforces it for every account that does.
+    password = serializers.CharField(required=False, allow_blank=True, write_only=True)
+
+
 class OrganizationCreateSerializer(serializers.Serializer):
     """Field names here are passed straight through to
     organization_service.create_organization(**validated_data) --

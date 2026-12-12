@@ -305,7 +305,7 @@ class TransferOwnershipTest(APITestCase):
 
     def test_transfers_ownership_and_demotes_previous_owner_to_member(self):
         new_owner, _ = make_member(self.org)
-        organization_service.transfer_ownership(self.org, self.owner, new_owner)
+        organization_service.transfer_ownership(self.org, self.owner, new_owner, password='pass')
 
         new_membership = organization_service.get_membership(new_owner, self.org)
         old_membership = organization_service.get_membership(self.owner, self.org)
@@ -325,7 +325,7 @@ class TransferOwnershipTest(APITestCase):
 
     def test_exactly_one_owner_after_transfer(self):
         new_owner, _ = make_member(self.org)
-        organization_service.transfer_ownership(self.org, self.owner, new_owner)
+        organization_service.transfer_ownership(self.org, self.owner, new_owner, password='pass')
         owner_count = OrganizationMembership.objects.filter(organization=self.org, role__name='Owner').count()
         self.assertEqual(owner_count, 1)
 

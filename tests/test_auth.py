@@ -220,16 +220,22 @@ class RequestPasswordResetViewTest(APITestCase):
         self.assertIn('resetme@example.com', sent.to)
         self.assertIn('reset', sent.subject.lower())
 
-    def test_unknown_email_returns_an_error_without_sending_anything(self):
+    def test_unknown_email_looks_identical_to_a_known_one_and_sends_nothing(self):
+        # Same status and body as a real account, so the endpoint can't be
+        # used to find out which addresses are registered.
         mail.outbox = []
-        response = self.client.post(self.url, {'email': 'nobody@example.com'})
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(len(mail.outbox), 0)
+        known = self.client.post(self.url, {'email': 'resetme@example.com'})
+        unknown = self.client.post(self.url, {'email': 'nobody@example.com'})
+        self.assertEqual(unknown.status_code, status.HTTP_200_OK)
+        self.assertEqual(unknown.status_code, known.status_code)
+        self.assertEqual(unknown.data, known.data)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertNotIn('nobody@example.com', mail.outbox[0].to)
 
     def test_deactivated_account_is_not_eligible(self):
         self.user.is_active = False
         self.user.save(update_fields=['is_active'])
         mail.outbox = []
         response = self.client.post(self.url, {'email': 'resetme@example.com'})
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(mail.outbox), 0)
