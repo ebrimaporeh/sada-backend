@@ -223,13 +223,14 @@ def _confirm_donation(donation):
     transaction.on_commit(lambda: send_donation_received_sms_task.delay(str(donation.id)))
 
     if donation.campaign_id and donation.campaign.is_funded:
-        Notification.objects.create(
-            user=donation.campaign.owner,
-            notification_type=Notification.Type.GOAL_REACHED,
-            title='Goal Reached!',
-            message=f'Your campaign "{donation.campaign.title}" has reached its goal!',
-            link=f'/my-campaigns/{donation.campaign.slug}',
-        )
+        for recipient in campaign_notification_recipients(donation.campaign):
+            Notification.objects.create(
+                user=recipient,
+                notification_type=Notification.Type.GOAL_REACHED,
+                title='Goal Reached!',
+                message=f'Your campaign "{donation.campaign.title}" has reached its goal!',
+                link=f'/my-campaigns/{donation.campaign.slug}',
+            )
         transaction.on_commit(lambda: send_goal_reached_sms_task.delay(str(donation.campaign_id)))
 
     return donation
@@ -242,13 +243,31 @@ def _donation_recipients(donation):
     organizations.md) for a direct organization donation, since there's no
     single "owner" user to point at there."""
     if donation.campaign_id:
-        return [donation.campaign.owner]
+        return campaign_notification_recipients(donation.campaign)
     from apps.organizations.models import OrganizationMembership
     from apps.organizations.permissions import OrganizationPermission
     memberships = OrganizationMembership.objects.filter(
         organization_id=donation.organization_id,
     ).select_related('user', 'role')
     return [m.user for m in memberships if OrganizationPermission.MANAGE_ORGANIZATION in m.role.permissions]
+
+
+def campaign_notification_recipients(campaign):
+    """SEC-22: `campaign.owner` stays the creating member after they leave an
+    organization, so an org campaign's notices go to *current* members only --
+    those holding manage_organization, plus the creator while still a member.
+    An individual campaign's owner is unchanged."""
+    if campaign.organization_id is None:
+        return [campaign.owner]
+    from apps.organizations.models import OrganizationMembership
+    from apps.organizations.permissions import OrganizationPermission
+    memberships = OrganizationMembership.objects.filter(
+        organization_id=campaign.organization_id,
+    ).select_related('user', 'role')
+    return [
+        m.user for m in memberships
+        if m.user_id == campaign.owner_id or OrganizationPermission.MANAGE_ORGANIZATION in m.role.permissions
+    ]
 
 
 def _donation_destination_link(donation):

@@ -146,8 +146,15 @@ def send_payout_update_email_task(self, payout_id):
     except Payout.DoesNotExist:
         logger.warning('send_payout_update_email_task: payout %s not found', payout_id)
         return
-    owner = payout.requested_by or payout.campaign.owner
-    _retry_on_failure(self, email_service.send_payout_update_email(owner, payout), f'payout update email for payout {payout_id}')
+    from services.payment_service import get_payout_update_recipients
+    recipients = get_payout_update_recipients(payout)
+    if len(recipients) == 1:
+        _retry_on_failure(self, email_service.send_payout_update_email(recipients[0], payout), f'payout update email for payout {payout_id}')
+        return
+    # Several recipients: don't retry the whole task (it would re-send to those who already got it).
+    for recipient in recipients:
+        if not email_service.send_payout_update_email(recipient, payout):
+            logger.warning('send_payout_update_email_task: failed to email %s for payout %s', recipient.email, payout_id)
 
 
 @shared_task(**RETRY_KWARGS)

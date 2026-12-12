@@ -90,7 +90,9 @@ def send_goal_reached_sms_task(campaign_id):
     except Campaign.DoesNotExist:
         logger.warning('send_goal_reached_sms_task: campaign %s not found', campaign_id)
         return
-    sms_service.send_goal_reached_sms(campaign.owner, campaign)
+    from services.donation_service import campaign_notification_recipients
+    for recipient in campaign_notification_recipients(campaign):
+        sms_service.send_goal_reached_sms(recipient, campaign)
 
 
 @shared_task
@@ -139,8 +141,9 @@ def send_payout_update_sms_task(payout_id):
     except Payout.DoesNotExist:
         logger.warning('send_payout_update_sms_task: payout %s not found', payout_id)
         return
-    owner = payout.requested_by or payout.campaign.owner
-    sms_service.send_payout_update_sms(owner, payout)
+    from services.payment_service import get_payout_update_recipients
+    for recipient in get_payout_update_recipients(payout):
+        sms_service.send_payout_update_sms(recipient, payout)
 
 
 @shared_task
