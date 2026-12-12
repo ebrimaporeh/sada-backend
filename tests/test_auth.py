@@ -179,6 +179,26 @@ class ProxyDebugViewTest(APITestCase):
         self.assertEqual(response.data['X-Forwarded-For'], '1.1.1.1, 2.2.2.2')
         self.assertIn('REMOTE_ADDR', response.data)
 
+    def test_returns_proxy_headers_but_never_credentials(self):
+        staff = User.objects.create_user(email='staff2@example.com', password='x', is_staff=True)
+        self.client.force_authenticate(user=staff)
+        response = self.client.get(
+            self.url, HTTP_CF_CONNECTING_IP='9.9.9.9', HTTP_X_REAL_IP='8.8.8.8', HTTP_VIA='1.1 edge',
+            HTTP_TRUE_CLIENT_IP='7.7.7.7', HTTP_X_ENVOY_EXTERNAL_ADDRESS='6.6.6.6',
+            HTTP_FORWARDED='for=5.5.5.5', HTTP_AUTHORIZATION='Bearer secret', HTTP_COOKIE='a=b',
+            HTTP_USER_AGENT='ua', HTTP_X_FORWARDED_FOR='1.1.1.1',
+        )
+        headers = {k.lower(): v for k, v in response.data['proxy_headers'].items()}
+        self.assertEqual(headers['cf-connecting-ip'], '9.9.9.9')
+        self.assertEqual(headers['x-real-ip'], '8.8.8.8')
+        self.assertEqual(headers['via'], '1.1 edge')
+        self.assertEqual(headers['true-client-ip'], '7.7.7.7')
+        self.assertEqual(headers['x-envoy-external-address'], '6.6.6.6')
+        self.assertEqual(headers['forwarded'], 'for=5.5.5.5')
+        self.assertEqual(headers['x-forwarded-for'], '1.1.1.1')
+        for banned in ('authorization', 'cookie', 'user-agent'):
+            self.assertNotIn(banned, headers)
+
     def test_non_staff_is_forbidden(self):
         user = User.objects.create_user(email='plain@example.com', password='x')
         self.client.force_authenticate(user=user)

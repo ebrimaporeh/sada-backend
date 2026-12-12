@@ -261,9 +261,18 @@ class ProxyDebugView(APIView):
     def get(self, request):
         from rest_framework.settings import api_settings
         from utils.client_ip import get_client_ip
+        # Values only for proxy/CDN-ish headers; never anything credential-like.
+        needles = ('forwarded', 'real-ip', 'cf-', 'true-client', 'x-envoy', 'via')
+        blocked = ('authorization', 'cookie', 'token', 'secret', 'key')
+        proxy_headers = {
+            name: value for name, value in request.headers.items()
+            if any(n in name.lower() for n in needles)
+            and not any(b in name.lower() for b in blocked)
+        }
         return Response({
             'REMOTE_ADDR': request.META.get('REMOTE_ADDR'),
             'X-Forwarded-For': request.META.get('HTTP_X_FORWARDED_FOR'),
             'NUM_PROXIES': api_settings.NUM_PROXIES,
             'resolved_client_ip': get_client_ip(request),
+            'proxy_headers': proxy_headers,
         })

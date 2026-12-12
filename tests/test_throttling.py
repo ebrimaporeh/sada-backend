@@ -97,6 +97,49 @@ class ProxyAndEmailThrottleTest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
 
+@override_settings(THROTTLE_BYPASS=False, THROTTLE_IP_LIMITS=False)
+class IpLimitsOffTest(APITestCase):
+    """THROTTLE_IP_LIMITS=False: IP-keyed throttles off, account-keyed ones on."""
+
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user(email='acct@example.com', password='pw-irrelevant', email_verified=True)
+
+    def _login(self, email):
+        return self.client.post('/api/v1/auth/login/', {'email': email, 'password': 'wrong'}, format='json')
+
+    def test_many_accounts_from_one_ip_are_not_throttled(self):
+        for i in range(15):
+            self.assertNotEqual(self._login(f'user{i}@example.com').status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_the_per_email_limit_still_applies(self):
+        for _ in range(10):
+            self.assertNotEqual(self._login('acct@example.com').status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(self._login('acct@example.com').status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_other_ip_throttles_are_off_for_anonymous_requests(self):
+        # PasswordResetRequestThrottle is 5/hour per IP.
+        for i in range(8):
+            response = self.client.post('/api/v1/auth/password-reset/', {'email': f'x{i}@example.com'}, format='json')
+            self.assertNotEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_per_user_throttles_still_apply_to_authenticated_requests(self):
+        from throttling.base import StepUpRequestThrottle
+        from unittest.mock import Mock
+        request = Mock()
+        request.user = self.user
+        request.META = {'REMOTE_ADDR': '1.2.3.4'}
+        throttle = StepUpRequestThrottle()
+        self.assertFalse(throttle._skip_ip_limit(request))
+
+    def test_the_default_is_on(self):
+        with override_settings(THROTTLE_IP_LIMITS=True):
+            for _ in range(10):
+                self.client.post('/api/v1/auth/password-reset/', {'email': 'same@example.com'}, format='json')
+            response = self.client.post('/api/v1/auth/password-reset/', {'email': 'same@example.com'}, format='json')
+            self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
 class ThrottleCacheOutageTest(APITestCase):
     """A dead throttle cache must not 500 login (fail open, logged); step-up
     codes live in the separate 'shared' cache and must still fail closed."""
