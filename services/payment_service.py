@@ -342,8 +342,8 @@ def request_payout(user, validated_data):
         return payout
 
     if result is None:
-        # request_disbursement() returned None only when no transfer was
-        # ever created at ModemPay (rejected outright, or the call errored) -
+        # request_disbursement() returns None only when no transfer was
+        # ever created at ModemPay (an unsupported network) -
         # there's no transfer to wait on, so this is a real terminal failure,
         # not something a webhook will ever resolve. No specific message is
         # available here (a 4xx with one goes through the ValidationError
@@ -351,9 +351,18 @@ def request_payout(user, validated_data):
         payout.status = Payout.Status.FAILED
         payout.notes = payout.notes or 'The payment provider could not process this withdrawal.'
     elif result.get('status') == 'completed':
-        payout.provider_reference = result.get('id', '')
-        payout.status = Payout.Status.COMPLETED
-        payout.processed_at = timezone.now()
+        # Synchronous completion: ledger + audit happen here too, otherwise
+        # the later webhook would see COMPLETED and the ledger would never
+        # learn about this payout (SEC-14).
+        _apply_payout_completed(payout, result.get('id', ''))
+    elif result.get('status') == 'unknown':
+        # Timeout / connection error / 5xx: the transfer may exist at
+        # ModemPay. Don't mark it FAILED (that would free the balance for a
+        # second payout while the first might still land); keep it
+        # PROCESSING and let the sweep resolve it.
+        payout.status = Payout.Status.PROCESSING
+        payout.notes = payout.notes or 'Awaiting confirmation from the payment provider.'
+        logger.error('Payout %s: gateway outcome unknown; left PROCESSING for the sweep.', reference)
     elif result.get('status') in ('failed', 'cancelled'):
         payout.provider_reference = result.get('id', '')
         payout.status = Payout.Status.FAILED
@@ -420,6 +429,49 @@ def get_admin_owner_payouts(owner_id):
     return Payout.objects.filter(requested_by_id=owner_id).select_related('campaign').order_by('-created_at')
 
 
+# Allowed payout status moves (SEC-14). COMPLETED, FAILED and CANCELLED are
+# terminal: a late "failed" for a completed payout, or a late "success" for a
+# failed one, is an anomaly for a human to look at (money and balance
+# disagree), never an automatic flip that frees the balance or double-spends.
+def _payout_transitions():
+    from apps.payments.models import Payout
+    S = Payout.Status
+    return {
+        S.PENDING: {S.PROCESSING, S.COMPLETED, S.FAILED, S.CANCELLED},
+        S.PROCESSING: {S.COMPLETED, S.FAILED},
+        S.COMPLETED: set(),
+        S.FAILED: set(),
+        S.CANCELLED: set(),
+    }
+
+
+def _payout_can_move_to(payout, new_status):
+    return new_status in _payout_transitions().get(payout.status, set())
+
+
+def _apply_payout_completed(payout, provider_reference=''):
+    """Set COMPLETED and post the ledger + audit rows. Caller holds the
+    payout row lock (or just created it) inside an atomic block. The ledger
+    post is keyed on the payout id, so every completion path (synchronous
+    result, webhook, sweep) can call this and it lands exactly once."""
+    import services.ledger_service as ledger_service
+    import services.audit_service as audit_service
+    from apps.audit.models import AuditLog
+
+    payout.status = payout.Status.COMPLETED
+    if provider_reference:
+        payout.provider_reference = provider_reference
+    payout.processed_at = timezone.now()
+    payout.save()
+    ledger_service.record_payout_completed(payout)
+    # actor=None -- a gateway outcome, never a logged-in admin request.
+    audit_service.log(
+        None, AuditLog.Action.PAYOUT_STATUS_CHANGED, payout,
+        f'Payout of D{payout.amount} to "{payout.campaign.title}" completed',
+        metadata={'status': 'completed'},
+    )
+
+
 def _mark_payout_completed(payout, provider_reference=''):
     """Shared by the transfer.succeeded webhook and reconcile_payout_by_reference
     so both paths resolve a payout out of PROCESSING identically. Only emails
@@ -440,25 +492,21 @@ def _mark_payout_completed(payout, provider_reference=''):
 
     with transaction.atomic():
         payout = Payout.objects.select_for_update().get(pk=payout.pk)
-        was_already_completed = payout.status == payout.Status.COMPLETED
-        payout.status = payout.Status.COMPLETED
-        if provider_reference:
-            payout.provider_reference = provider_reference
-        payout.processed_at = timezone.now()
-        payout.save()
-        if not was_already_completed:
+        if payout.status == payout.Status.COMPLETED:
+            # Already resolved (synchronously, or a redelivered event): no
+            # second email, but make sure the ledger has it. Idempotent, and
+            # it heals a payout completed before ledger posting existed.
             ledger_service.record_payout_completed(payout)
-            import services.audit_service as audit_service
-            from apps.audit.models import AuditLog
-            # actor=None -- this path only ever runs from a gateway webhook or
-            # the reconciliation sweep, never a logged-in admin request.
-            audit_service.log(
-                None, AuditLog.Action.PAYOUT_STATUS_CHANGED, payout,
-                f'Payout of D{payout.amount} to "{payout.campaign.title}" completed',
-                metadata={'status': 'completed'},
+            return payout
+        if not _payout_can_move_to(payout, payout.Status.COMPLETED):
+            logger.error(
+                'Payout %s: gateway reports success but it is %s; not changing it. Needs a manual check.',
+                payout.reference, payout.status,
             )
-            transaction.on_commit(lambda: send_payout_update_email_task.delay(str(payout.id)))
-            transaction.on_commit(lambda: send_payout_update_sms_task.delay(str(payout.id)))
+            return payout
+        _apply_payout_completed(payout, provider_reference)
+        transaction.on_commit(lambda: send_payout_update_email_task.delay(str(payout.id)))
+        transaction.on_commit(lambda: send_payout_update_sms_task.delay(str(payout.id)))
     return payout
 
 
@@ -469,19 +517,61 @@ def _mark_payout_failed(payout):
 
     with transaction.atomic():
         payout = Payout.objects.select_for_update().get(pk=payout.pk)
-        was_already_failed = payout.status == payout.Status.FAILED
+        if payout.status == payout.Status.FAILED:
+            return payout
+        if not _payout_can_move_to(payout, payout.Status.FAILED):
+            # e.g. COMPLETED: money already left, so flipping to FAILED would
+            # free the balance for a second payout. Leave it for a human.
+            logger.error(
+                'Payout %s: gateway reports failure but it is %s; not changing it. Needs a manual check.',
+                payout.reference, payout.status,
+            )
+            return payout
         payout.status = payout.Status.FAILED
         payout.save(update_fields=['status'])
-        if not was_already_failed:
-            import services.audit_service as audit_service
-            from apps.audit.models import AuditLog
-            audit_service.log(
-                None, AuditLog.Action.PAYOUT_STATUS_CHANGED, payout,
-                f'Payout of D{payout.amount} to "{payout.campaign.title}" failed',
-                metadata={'status': 'failed'},
-            )
-            transaction.on_commit(lambda: send_payout_update_email_task.delay(str(payout.id)))
-            transaction.on_commit(lambda: send_payout_update_sms_task.delay(str(payout.id)))
+        import services.audit_service as audit_service
+        from apps.audit.models import AuditLog
+        audit_service.log(
+            None, AuditLog.Action.PAYOUT_STATUS_CHANGED, payout,
+            f'Payout of D{payout.amount} to "{payout.campaign.title}" failed',
+            metadata={'status': 'failed'},
+        )
+        transaction.on_commit(lambda: send_payout_update_email_task.delay(str(payout.id)))
+        transaction.on_commit(lambda: send_payout_update_sms_task.delay(str(payout.id)))
+    return payout
+
+
+# ModemPay keeps idempotency keys for a limited time (assumed 24h); past that,
+# re-sending could create a second transfer, so an unresolved payout that old
+# is left for a human instead.
+UNKNOWN_PAYOUT_RESEND_WINDOW = timedelta(hours=24)
+
+
+def _resolve_unknown_payout(payout, gateway):
+    """A PROCESSING payout with no provider_reference is one whose
+    disbursement outcome we never learned (timeout/5xx). ModemPay has no
+    lookup-by-reference, but the transfer was sent with Idempotency-Key =
+    payout.reference, so sending it again returns the original transfer if it
+    exists (or creates it if it never reached ModemPay). Records the transfer
+    id; the normal status check then runs."""
+    if timezone.now() - payout.created_at > UNKNOWN_PAYOUT_RESEND_WINDOW:
+        logger.error(
+            'Payout %s has been PROCESSING with an unknown gateway outcome for over 24h; '
+            'not re-sending. Needs a manual check at ModemPay.', payout.reference,
+        )
+        return payout
+    try:
+        result = gateway.request_disbursement(
+            reference=payout.reference, net_amount=payout.net_amount, phone=payout.phone,
+            method=payout.provider, beneficiary_name=payout.requested_by.full_name if payout.requested_by else '',
+        )
+    except DjangoValidationError:
+        return payout  # a definite 4xx rejection; leave it for a human rather than guess
+    if not result or result.get('status') == 'unknown' or not result.get('id'):
+        return payout
+    from apps.payments.models import Payout
+    Payout.objects.filter(pk=payout.pk, provider_reference='').update(provider_reference=result['id'])
+    payout.refresh_from_db()
     return payout
 
 
@@ -504,10 +594,14 @@ def reconcile_payout_by_reference(reference):
     except Payout.DoesNotExist:
         return None
 
-    if payout.status != Payout.Status.PROCESSING or not payout.provider_reference:
+    if payout.status != Payout.Status.PROCESSING:
         return payout
 
     gateway = get_gateway('modempay')
+    if not payout.provider_reference:
+        payout = _resolve_unknown_payout(payout, gateway)
+        if payout.status != Payout.Status.PROCESSING or not payout.provider_reference:
+            return payout
     transfer = gateway.retrieve_transfer(payout.provider_reference)
     if not transfer:
         return payout

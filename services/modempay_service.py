@@ -197,11 +197,15 @@ def request_disbursement(reference, net_amount, phone, provider, beneficiary_nam
     transfer fee (via check_transfer_fee) from the requested amount, so
     this function doesn't recompute either.
 
-    Returns None on a generic/transient failure (including an unsupported
-    network - caller should really validate this before creating the
-    Payout row, but we guard here too since this is where real money would
-    move), or a dict with a real ModemPay `status` (pending/completed/...)
-    when the transfer was accepted. Caller decides COMPLETED vs PROCESSING
+    Returns None only when no transfer was created (an unsupported network -
+    caller should really validate this before creating the Payout row, but
+    we guard here too since this is where real money would move), or a dict
+    with a real ModemPay `status` (pending/completed/...) when the transfer
+    was accepted. A timeout, connection error or 5xx is an UNKNOWN outcome -
+    the transfer may exist at ModemPay - and returns `{'id': '', 'status':
+    'unknown'}`; the payout stays PROCESSING and the sweep resolves it by
+    re-sending with the same idempotency key (see
+    payment_service.reconcile_payout_by_reference). Caller decides COMPLETED vs PROCESSING
     from `result['status']` - transfers are asynchronous and confirmed for
     real via the `transfer.succeeded` webhook, this call only starts them.
 
@@ -247,7 +251,7 @@ def request_disbursement(reference, net_amount, phone, provider, beneficiary_nam
             raise ValidationError(_safe_message(
                 raw, 'We could not process this withdrawal with the details provided. Please try again or contact support.',
             )) from e
-        return None
+        return {'id': '', 'status': 'unknown'}
 
 
 def retrieve_transfer(transfer_id):
