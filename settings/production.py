@@ -1,6 +1,13 @@
 from .base import *
 
-DEBUG = config('DEBUG', default=False, cast=bool)
+# Never run production with DEBUG on: it exposes debug pages and settings, and
+# (SEC-02) used to silently switch off every anti-abuse throttle. Refuse to
+# boot rather than quietly serve traffic that way.
+if config('DEBUG', default=False, cast=bool):
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('DEBUG must not be enabled in production (unset the DEBUG env var).')
+DEBUG = False
+THROTTLE_BYPASS = False
 
 # ─── Private ID-document storage ─────────────────────────────────────────────
 
@@ -43,18 +50,24 @@ CORS_ALLOWED_ORIGINS = config('CORS_ALLOWED_ORIGINS', cast=Csv())
 # since in practice that's the one domain that legitimately calls this API.
 CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default=','.join(CORS_ALLOWED_ORIGINS), cast=Csv())
 
+# Throttle counters and step-up codes live in Redis; with REDIS_URL unset the
+# base default (localhost) would silently give every worker its own nothing.
+if not config('REDIS_URL', default='').strip():
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('REDIS_URL must be set in production (throttle counters and step-up codes use Redis).')
+
 # ─── Caching ─────────────────────────────────────────────────────────────────
 
 CACHES = {
+    # Throttle counters (DRF throttles use the default cache). Redis so they
+    # are shared by every web worker and survive deploys (SEC-11).
     'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        # For Redis, replace with:
-        # 'BACKEND': 'django_redis.cache.RedisCache',
-        # 'LOCATION': config('REDIS_URL'),
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': REDIS_URL,
+        'KEY_PREFIX': 'sada-default',
+        'OPTIONS': {'socket_timeout': 2, 'socket_connect_timeout': 2},
     },
-    # Step-up codes (payout confirmation) -- shared by all web workers, and a
-    # Redis outage fails those actions closed rather than affecting login or
-    # throttling, which stay on the per-process default cache above.
+    # Step-up codes (payout confirmation) -- shared by all web workers.
     'shared': {
         'BACKEND': 'django.core.cache.backends.redis.RedisCache',
         'LOCATION': REDIS_URL,
@@ -62,6 +75,15 @@ CACHES = {
         'OPTIONS': {'socket_timeout': 2, 'socket_connect_timeout': 2},
     },
 }
+
+# ─── Client IP / proxies (SEC-11) ────────────────────────────────────────────
+
+# Railway's edge is one hop: it appends the connecting client's address to
+# X-Forwarded-For, so the last entry is the only one a client cannot forge.
+# DRF's throttles and services.consent_service.get_client_ip both read this.
+# CONFIRM the hop count with the temporary staff-only
+# GET /api/v1/auth/debug/client-ip/ endpoint before hardcoding it.
+REST_FRAMEWORK = {**REST_FRAMEWORK, 'NUM_PROXIES': config('NUM_PROXIES', default=1, cast=int)}
 
 # ─── Logging ─────────────────────────────────────────────────────────────────
 

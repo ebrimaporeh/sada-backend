@@ -99,7 +99,7 @@ class StepUpEndpointTest(StepUpTestCase):
                 step_up_service.check_code(scope, old)
         step_up_service.check_code(scope, new)
 
-    @override_settings(DEBUG=False)
+    @override_settings(THROTTLE_BYPASS=False)
     def test_the_endpoint_is_throttled_per_user(self):
         codes = [self.client.post(self.url, {'purpose': 'payout'}, format='json').status_code for _ in range(11)]
         self.assertEqual(codes[-1], status.HTTP_429_TOO_MANY_REQUESTS)
@@ -672,6 +672,24 @@ class TokenRevocationTest(APITestCase):
         }, format='json')
         fresh = resp.data['data']['tokens']
         self.assertEqual(self.refresh(fresh['refresh']), status.HTTP_200_OK)
+
+    def test_a_rotated_refresh_token_is_also_killed(self):
+        # SimpleJWT 5.5.0 records the rotated token in OutstandingToken, so
+        # blacklist-all on a password change must cover it, not just the
+        # token issued at login.
+        client, tokens = self.login()
+        rotated = APIClient().post(reverse('auth-token-refresh'), {'refresh': tokens['refresh']}, format='json')
+        self.assertEqual(rotated.status_code, status.HTTP_200_OK)
+        rotated_refresh = rotated.data['refresh']
+        self.assertNotEqual(rotated_refresh, tokens['refresh'])
+        self.assertEqual(OutstandingToken.objects.filter(user=self.user).count(), 2)
+        client.credentials(HTTP_AUTHORIZATION=f'Bearer {rotated.data["access"]}')
+        resp = client.post(reverse('auth-change-password'), {
+            'old_password': self.password, 'new_password': 'NewStrongPass@456', 'new_password_confirm': 'NewStrongPass@456',
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(self.refresh(rotated_refresh), status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.refresh(tokens['refresh']), status.HTTP_401_UNAUTHORIZED)
 
     def test_setting_a_first_password_revokes_other_sessions_too(self):
         self.user.set_unusable_password()

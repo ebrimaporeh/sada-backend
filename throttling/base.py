@@ -1,25 +1,51 @@
+import hashlib
+import logging
+
 from django.conf import settings
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from decouple import config
 
+logger = logging.getLogger(__name__)
 
-class CustomAnonThrottle(AnonRateThrottle):
+
+class FailOpenMixin:
+    """If the throttle cache raises (e.g. Redis is down), allow the request and
+    log an error instead of turning every throttled endpoint, login included,
+    into a 500. Step-up codes are different: they live in the separate
+    'shared' cache and deliberately fail closed (services/step_up_service.py)."""
+
+    def allow_request(self, request, view):
+        try:
+            return super().allow_request(request, view)
+        except Exception:
+            logger.error('Throttle cache unavailable; allowing request (scope=%s)',
+                         getattr(self, 'scope', None), exc_info=True)
+            return True
+
+
+class CustomAnonThrottle(FailOpenMixin, AnonRateThrottle):
     rate = config('API_RATE_LIMIT_ANON', default='100/hour')
 
 
-class CustomUserThrottle(UserRateThrottle):
+class CustomUserThrottle(FailOpenMixin, UserRateThrottle):
     rate = config('API_RATE_LIMIT_USER', default='1000/hour')
 
 
-class _DevBypassAnonThrottle(AnonRateThrottle):
-    """Anon throttle that no-ops when DEBUG is on, so local dev/testing never gets locked out.
+def _bypassed() -> bool:
+    # settings.THROTTLE_BYPASS is True only in the development and testing
+    # settings modules. Never derive this from DEBUG (SEC-02).
+    return bool(getattr(settings, 'THROTTLE_BYPASS', False))
+
+
+class _DevBypassAnonThrottle(FailOpenMixin, AnonRateThrottle):
+    """Anon throttle that no-ops when THROTTLE_BYPASS is on, so local dev/testing never gets locked out.
 
     Tight windows (10 requests/15min) are correct for production brute-force
     protection but trip immediately during normal interactive dev testing.
     """
 
     def allow_request(self, request, view):
-        if settings.DEBUG:
+        if _bypassed():
             return True
         return super().allow_request(request, view)
 
@@ -32,16 +58,40 @@ class LoginThrottle(_DevBypassAnonThrottle):
         return (10, 15 * 60)
 
 
+class LoginEmailThrottle(_DevBypassAnonThrottle):
+    """Per-account login limit, alongside the per-IP LoginThrottle.
+
+    Keyed on the submitted email so rotating IPs does not buy unlimited
+    guesses at one account. The trade-off: someone can burn an account's
+    budget to temporarily block its owner from logging in.
+    """
+    scope = 'login_email'
+    rate = '10/15min'
+
+    def parse_rate(self, rate):
+        return (10, 15 * 60)
+
+    def get_cache_key(self, request, view):
+        try:
+            email = request.data.get('email')
+        except Exception:  # malformed body: the view's own validation will reject it
+            return None
+        if not isinstance(email, str) or not email.strip():
+            return None
+        digest = hashlib.sha256(email.strip().lower().encode()).hexdigest()
+        return self.cache_format % {'scope': self.scope, 'ident': digest}
+
+
 class RegisterThrottle(_DevBypassAnonThrottle):
     scope = 'register'
     rate = '10/hour'
 
 
-class _DevBypassUserThrottle(UserRateThrottle):
-    """Per-user counterpart of _DevBypassAnonThrottle (no-op when DEBUG is on)."""
+class _DevBypassUserThrottle(FailOpenMixin, UserRateThrottle):
+    """Per-user counterpart of _DevBypassAnonThrottle (no-op when THROTTLE_BYPASS is on)."""
 
     def allow_request(self, request, view):
-        if settings.DEBUG:
+        if _bypassed():
             return True
         return super().allow_request(request, view)
 
