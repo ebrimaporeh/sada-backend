@@ -20,40 +20,56 @@ logger = logging.getLogger(__name__)
 
 def log_webhook_signature_diagnostic(raw_body, signature, content_type=''):
     """TEMPORARY (remove once the ModemPay webhook signature mismatch is
-    understood). For MODEMPAY_WEBHOOK_SECRET only, logs True/False for
-    whether the received signature equals HMAC-SHA512 over the raw body and
-    over several re-serializations of the parsed body, plus content-type and
-    a few facts about the body. Never logs the secret, any digest, or any
-    body content."""
+    understood). Tries HMAC-SHA512 over several candidate bodies with several
+    derivations of MODEMPAY_WEBHOOK_SECRET and logs only the names of the
+    combinations that equal the received signature, plus the event type and
+    the top-level key names of the body. Never logs the secret, any digest,
+    or any body value."""
+    import re
     try:
         raw = raw_body if isinstance(raw_body, bytes) else str(raw_body).encode('utf-8')
         received = signature or ''
-        secret = settings.MODEMPAY_WEBHOOK_SECRET
+        secret = settings.MODEMPAY_WEBHOOK_SECRET or ''
 
-        def matches(data):
-            if not secret:
-                return 'secret-unset'
-            digest = hmac.new(secret.encode('utf-8'), data, hashlib.sha512).hexdigest()
-            return hmac.compare_digest(digest, received)
+        keys = {'full': secret.encode('utf-8')}
+        if secret.startswith('wh'):
+            keys['no_wh_prefix'] = secret[2:].encode('utf-8')
+            try:
+                keys['hex_decoded'] = bytes.fromhex(secret[2:])
+            except ValueError:
+                pass
 
-        variants = {'raw_body': matches(raw)}
+        bodies = {'raw': raw, 'raw_plus_newline': raw + b'\n', 'raw_stripped': raw.strip()}
+        event_type, top_keys = None, None
         try:
             parsed = json.loads(raw.decode('utf-8'))
         except Exception:
-            variants['parsed'] = False
-        else:
+            parsed = None
+        if isinstance(parsed, dict):
+            top_keys = sorted(str(k) for k in parsed)[:20]
+            ev = parsed.get('event')
+            event_type = ev if isinstance(ev, str) and re.fullmatch(r'[\w.\-]{1,64}', ev) else '(unusual)'
             compact = {'separators': (',', ':')}
-            variants['compact_ensure_ascii_false'] = matches(json.dumps(parsed, ensure_ascii=False, **compact).encode('utf-8'))
-            variants['compact_ensure_ascii_true'] = matches(json.dumps(parsed, ensure_ascii=True, **compact).encode('utf-8'))
-            variants['compact_sorted_ensure_ascii_true'] = matches(
-                json.dumps(parsed, ensure_ascii=True, sort_keys=True, **compact).encode('utf-8'))
-            variants['compact_sorted_ensure_ascii_false'] = matches(
-                json.dumps(parsed, ensure_ascii=False, sort_keys=True, **compact).encode('utf-8'))
+            for ascii_, tag in ((False, 'ascii_false'), (True, 'ascii_true')):
+                for sort, stag in ((False, ''), (True, '_sorted')):
+                    bodies[f'compact_{tag}{stag}'] = json.dumps(
+                        parsed, ensure_ascii=ascii_, sort_keys=sort, **compact).encode('utf-8')
+                    if 'payload' in parsed:
+                        bodies[f'payload_only_{tag}{stag}'] = json.dumps(
+                            parsed['payload'], ensure_ascii=ascii_, sort_keys=sort, **compact).encode('utf-8')
+
+        matched, tested = [], 0
+        if secret:
+            for kname, key in keys.items():
+                for bname, body in bodies.items():
+                    tested += 1
+                    digest = hmac.new(key, body, hashlib.sha512).hexdigest()
+                    if hmac.compare_digest(digest, received):
+                        matched.append(f'{kname}+{bname}')
         logger.warning(
-            'TEMPORARY modempay webhook diagnostic: content_type=%r signature_len=%d body_len=%d '
-            'non_ascii=%s escaped_slash=%s unicode_escape=%s variants=%s',
-            content_type, len(received), len(raw), any(b > 127 for b in raw),
-            b'\\/' in raw, b'\\u' in raw, variants,
+            'TEMPORARY modempay webhook diagnostic v3: event=%s top_level_keys=%s content_type=%r '
+            'signature_len=%d body_len=%d secret_set=%s tested=%d matched=%s',
+            event_type, top_keys, content_type, len(received), len(raw), bool(secret), tested, matched,
         )
     except Exception:  # a diagnostic must never break webhook handling
         logger.exception('TEMPORARY modempay webhook diagnostic failed')

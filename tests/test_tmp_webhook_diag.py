@@ -4,40 +4,47 @@ from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
-SECRET = 'whsec-probe'
+SECRET = 'wh' + 'ab12' * 16
 
 
 @override_settings(MODEMPAY_WEBHOOK_SECRET=SECRET)
 class WebhookDiagnosticTest(APITestCase):
-    def post(self, body, signed_body=None, content_type='application/json'):
-        sig = hmac.new(SECRET.encode(), (signed_body or body).encode('utf-8'), hashlib.sha512).hexdigest()
+    def post(self, body, signed_body, key=SECRET.encode()):
+        sig = hmac.new(key, signed_body.encode('utf-8'), hashlib.sha512).hexdigest()
         url = reverse('gateway-webhook', kwargs={'gateway_code': 'modempay'})
         with self.assertLogs('services.gateways.modempay', level='WARNING') as logs:
-            self.client.post(url, data=body.encode('utf-8'), content_type=content_type, HTTP_X_MODEM_SIGNATURE=sig)
+            self.client.post(url, data=body.encode('utf-8'), content_type='application/json', HTTP_X_MODEM_SIGNATURE=sig)
         return logs.output[0], sig
 
-    def test_raw_body_match_and_no_leaks(self):
-        body = json.dumps({'event': 'charge.created', 'payload': {'id': 'x', 'u': 'a/b'}})
-        line, sig = self.post(body)
-        self.assertIn("'raw_body': True", line)
-        self.assertIn("content_type='application/json'", line)
-        self.assertIn('non_ascii=False', line)
-        for leaked in (SECRET, sig, 'a/b'):
+    def obj(self):
+        return {'event': 'payment_intent.created', 'payload': {'z': 1, 'a': 'secret-value-123'}}
+
+    def check_no_leaks(self, line, sig):
+        for leaked in (SECRET, SECRET[2:], sig, 'secret-value-123'):
             self.assertNotIn(leaked, line)
 
-    def test_detects_unescaped_unicode_serialization_and_non_ascii(self):
-        obj = {'event': 'charge.created', 'payload': {'name': 'Dalasi — D5', 'id': 'y'}}
-        spaced = json.dumps(obj, ensure_ascii=False)  # what is sent (with spaces)
-        signed = json.dumps(obj, ensure_ascii=False, separators=(',', ':'))  # what was signed
-        line, _ = self.post(spaced, signed_body=signed)
-        self.assertIn("'raw_body': False", line)
-        self.assertIn("'compact_ensure_ascii_false': True", line)
-        self.assertIn("'compact_ensure_ascii_true': False", line)
-        self.assertIn('non_ascii=True', line)
+    def test_raw_match_logs_event_and_keys_only(self):
+        body = json.dumps(self.obj())
+        line, sig = self.post(body, body)
+        self.assertIn('event=payment_intent.created', line)
+        self.assertIn("top_level_keys=['event', 'payload']", line)
+        self.assertIn("matched=['full+raw']", line)
+        self.check_no_leaks(line, sig)
 
-    def test_detects_sorted_ascii_serialization(self):
-        obj = {'event': 'charge.created', 'payload': {'z': 1, 'a': 2}}
-        sent = json.dumps(obj)
-        signed = json.dumps(obj, separators=(',', ':'), sort_keys=True)
-        line, _ = self.post(sent, signed_body=signed)
-        self.assertIn("'compact_sorted_ensure_ascii_true': True", line)
+    def test_detects_payload_only_signing(self):
+        o = self.obj()
+        line, sig = self.post(json.dumps(o), json.dumps(o['payload'], separators=(',', ':'), sort_keys=True))
+        self.assertIn('full+payload_only_ascii_true_sorted', line)
+        self.check_no_leaks(line, sig)
+
+    def test_detects_key_without_prefix_and_hex_decoded_key(self):
+        body = json.dumps(self.obj())
+        line, _ = self.post(body, body, key=SECRET[2:].encode())
+        self.assertIn('no_wh_prefix+raw', line)
+        line, _ = self.post(body, body, key=bytes.fromhex(SECRET[2:]))
+        self.assertIn('hex_decoded+raw', line)
+
+    def test_detects_trailing_newline(self):
+        body = json.dumps(self.obj())
+        line, _ = self.post(body, body + '\n')
+        self.assertIn('full+raw_plus_newline', line)
