@@ -6,8 +6,45 @@ refactor of *how callers reach* modempay_service, not a rewrite of what
 it does. ModemPay's own behavior (DEMO_MODE short-circuits, GMD
 whole-integer amounts, the +220 phone stripping, ...) is unchanged.
 """
+import hashlib
+import hmac
+import logging
+
+from django.conf import settings
+
 from services import modempay_service
 from .base import PaymentGateway, GatewayIntent, GatewayEvent, GatewayEventType
+
+logger = logging.getLogger(__name__)
+
+
+def _log_webhook_signature_diagnostic(raw_body, signature):
+    """TEMPORARY (remove after the ModemPay webhook secret is sorted out).
+
+    Logs lengths, a SHA-256 of the body, and for each candidate secret only a
+    True/False for "HMAC-SHA512(secret, raw body) == received signature".
+    Never logs a secret, a digest, or the body."""
+    try:
+        raw = raw_body if isinstance(raw_body, bytes) else str(raw_body).encode('utf-8')
+        received = signature or ''
+        candidates = (
+            ('MODEMPAY_WEBHOOK_SECRET', settings.MODEMPAY_WEBHOOK_SECRET),
+            ('MODEMPAY_SECRET_API_KEY', settings.MODEMPAY_SECRET_KEY),
+            ('MODEMPAY_PUBLIC_API_KEY', settings.MODEMPAY_PUBLIC_KEY),
+        )
+        matches = {}
+        for name, secret in candidates:
+            if not secret:
+                matches[name] = 'unset'
+                continue
+            digest = hmac.new(secret.encode('utf-8'), raw, hashlib.sha512).hexdigest()
+            matches[name] = hmac.compare_digest(digest, received)
+        logger.warning(
+            'TEMPORARY modempay webhook diagnostic: signature_len=%d body_len=%d body_sha256=%s matches=%s',
+            len(received), len(raw), hashlib.sha256(raw).hexdigest(), matches,
+        )
+    except Exception:  # never let a diagnostic break webhook handling
+        logger.exception('TEMPORARY modempay webhook diagnostic failed')
 
 
 class ModemPayGateway(PaymentGateway):
@@ -66,6 +103,7 @@ class ModemPayGateway(PaymentGateway):
         # payload is the raw request body (bytes) - pass it through as a
         # string rather than a re-serialized dict, so the HMAC modempay
         # computes matches the exact bytes it originally signed.
+        _log_webhook_signature_diagnostic(payload, signature)  # TEMPORARY
         if isinstance(payload, bytes):
             payload = payload.decode('utf-8')
         event = modempay_service.verify_and_parse_webhook(payload, signature)
