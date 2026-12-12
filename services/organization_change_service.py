@@ -103,7 +103,13 @@ def cancel_change_request(request_id: str, actor: User) -> OrganizationChangeReq
 
 
 def get_my_change_requests(user: User) -> 'QuerySet[OrganizationChangeRequest]':
-    return OrganizationChangeRequest.objects.filter(submitted_by=user)
+    # SEC-22: a removed member must stop seeing the organization's change
+    # requests (recovery emails, etc.), so only requests for organizations they
+    # still belong to.
+    return OrganizationChangeRequest.objects.filter(
+        submitted_by=user,
+        organization__memberships__user=user,
+    ).distinct()
 
 
 def get_all_change_requests(status: str = None, organization_id: str = None) -> 'QuerySet[OrganizationChangeRequest]':

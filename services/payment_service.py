@@ -190,6 +190,20 @@ def get_payout_notice_recipients(campaign):
     return list(people.values())
 
 
+def get_payout_update_recipients(payout):
+    """Who hears about a payout's status change (SEC-22): the requester, unless
+    this is an organization campaign and they have since left -- then the
+    current Owner/withdraw_funds holders instead."""
+    from apps.organizations.models import OrganizationMembership
+    campaign = payout.campaign
+    requester = payout.requested_by or campaign.owner
+    if campaign.organization_id is None:
+        return [requester]
+    if OrganizationMembership.objects.filter(organization_id=campaign.organization_id, user_id=requester.id).exists():
+        return [requester]
+    return get_payout_notice_recipients(campaign)
+
+
 def get_payout_eligibility(user, campaign_id):
     from django.http import Http404
     from apps.campaigns.models import Campaign
