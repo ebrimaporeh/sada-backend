@@ -9,6 +9,7 @@ urlpatterns = [
     path('refresh/', TokenRefreshView.as_view(), name='auth-token-refresh'),
     path('change-password/', views.ChangePasswordView.as_view(), name='auth-change-password'),
     path('set-password/', views.SetPasswordView.as_view(), name='auth-set-password'),
+    path('step-up/', views.StepUpRequestView.as_view(), name='auth-step-up'),
     # Shadows django_rest_passwordreset's own request-token view at the exact
     # same URL (config/urls.py includes that package's urls at
     # api/v1/auth/password-reset/) so organizations' recovery emails work

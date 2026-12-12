@@ -48,7 +48,22 @@ def login_user(email: str, password: str) -> tuple[User, dict]:
     return user, tokens
 
 
-def change_password(user: User, old_password: str, new_password: str) -> None:
+def revoke_all_refresh_tokens(user: User) -> int:
+    """Blacklists every refresh token the user still holds (SEC-10), so a
+    password change or reset ends every other session instead of leaving a
+    stolen refresh token good for the rest of its lifetime. Access tokens
+    already issued stay valid until they expire (JWT_ACCESS_TOKEN_LIFETIME_MINUTES).
+    Returns how many tokens were newly blacklisted."""
+    from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+
+    live = OutstandingToken.objects.filter(user=user, blacklistedtoken__isnull=True)
+    created = BlacklistedToken.objects.bulk_create(
+        [BlacklistedToken(token=token) for token in live], ignore_conflicts=True,
+    )
+    return len(created)
+
+
+def change_password(user: User, old_password: str, new_password: str) -> dict:
     from emails.tasks import send_password_changed_email_task
     from sms.tasks import send_password_changed_sms_task
 
@@ -56,11 +71,13 @@ def change_password(user: User, old_password: str, new_password: str) -> None:
         raise ValidationError('Old password is incorrect.')
     user.set_password(new_password)
     user.save(update_fields=['password'])
+    revoke_all_refresh_tokens(user)
     send_password_changed_email_task.delay(str(user.id))
     send_password_changed_sms_task.delay(str(user.id))
+    return _get_tokens_for_user(user)
 
 
-def set_password(user: User, new_password: str) -> None:
+def set_password(user: User, new_password: str) -> dict:
     """For accounts with no usable password yet (Google-only signups) -
     unlike change_password, doesn't require an old password to check."""
     from emails.tasks import send_password_changed_email_task
@@ -70,8 +87,10 @@ def set_password(user: User, new_password: str) -> None:
         raise ValidationError('Your account already has a password. Use change password instead.')
     user.set_password(new_password)
     user.save(update_fields=['password'])
+    revoke_all_refresh_tokens(user)
     send_password_changed_email_task.delay(str(user.id))
     send_password_changed_sms_task.delay(str(user.id))
+    return _get_tokens_for_user(user)
 
 
 def verify_email(token: str) -> User:

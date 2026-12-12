@@ -1,0 +1,13 @@
+{% extends "emails/base.html" %}
+{% block subject %}Your verification code{% endblock %}
+{% block content %}
+<h2 style="margin: 0 0 4px; color: #18181b; font-size: 20px;">Your verification code</h2>
+<p>Hi {{ user.first_name|default:user.email }},</p>
+<p>Use this code to {{ action }} on {{ site_name }}:</p>
+<div class="card" style="text-align: center;">
+  <p style="margin: 0; font-size: 32px; letter-spacing: 8px; font-weight: 700;">{{ code }}</p>
+</div>
+<p class="muted">It works once and expires in {{ minutes }} minutes. We will never ask you to read it out to anyone.</p>
+<p><strong>If you didn't ask for this</strong>, someone may be using your account - change your password now.</p>
+{% endblock %}
+{% block footer_note %}{% endblock %}

@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from services.gateways.registry import get_gateway
+from services import step_up_service
 from services.gateways.base import GatewayEventType
 
 logger = logging.getLogger(__name__)
@@ -142,6 +143,53 @@ def get_payout_block_reasons(campaign):
     return reasons
 
 
+def _resolve_payout_target(user, campaign, validated_data):
+    """Where this payout may go, as (provider, E.164 phone), enforced here
+    rather than trusting the request:
+      - organization campaign: only the organization's own phone or phone_2;
+      - individual campaign: only one of the owner's saved PayoutDestinations
+        that is confirmed and past its cooling-off period.
+    """
+    from utils.validators import normalize_gambia_phone
+    import services.payout_destination_service as payout_destination_service
+
+    if campaign.organization_id is not None and campaign.organization is not None:
+        phone = validated_data.pop('phone', '') or ''
+        validated_data.pop('destination_id', None)
+        allowed = {
+            normalize_gambia_phone(n)
+            for n in (campaign.organization.phone, campaign.organization.phone_2) if n
+        }
+        if not phone or normalize_gambia_phone(phone) not in allowed:
+            raise ValidationError(
+                "Payouts for an organization can only go to the organization's registered phone numbers."
+            )
+        return validated_data.pop('provider', None) or 'wave', phone
+
+    validated_data.pop('phone', None)
+    validated_data.pop('provider', None)
+    destination = payout_destination_service.resolve_for_payout(user, validated_data.pop('destination_id', None))
+    return destination.provider, destination.phone
+
+
+def get_payout_notice_recipients(campaign):
+    """Everyone who should hear about a payout request (SEC-26): the Owner and
+    every member whose role holds withdraw_funds for an organization campaign,
+    the owner for an individual one. The requester is included on purpose --
+    for an account taken over, this is the alert the real holder needs."""
+    from apps.organizations.models import OrganizationMembership
+    from apps.organizations.permissions import OrganizationPermission
+
+    if campaign.organization_id is None:
+        return [campaign.owner]
+    memberships = OrganizationMembership.objects.filter(organization_id=campaign.organization_id).select_related('user', 'role')
+    people = {}
+    for m in memberships:
+        if m.role.name == 'Owner' or OrganizationPermission.WITHDRAW_FUNDS in m.role.permissions:
+            people[m.user_id] = m.user
+    return list(people.values())
+
+
 def get_payout_eligibility(user, campaign_id):
     from django.http import Http404
     from apps.campaigns.models import Campaign
@@ -154,10 +202,19 @@ def get_payout_eligibility(user, campaign_id):
     check_campaign_access(user, campaign, OrganizationPermission.WITHDRAW_FUNDS)
     reasons = get_payout_block_reasons(campaign)
     verification = next((r for r in reasons if r['code'] == 'verification_required'), None)
+    from utils.helpers import to_e164_gambia
+    if campaign.organization_id is not None and campaign.organization is not None:
+        numbers = [campaign.organization.phone, campaign.organization.phone_2]
+        payout_target = {'type': 'organization', 'phones': [to_e164_gambia(n) for n in numbers if n]}
+    else:
+        payout_target = {'type': 'individual', 'phones': []}
     return {
         'can_withdraw': not reasons,
         'reasons': [{'code': r['code'], 'message': r['message']} for r in reasons],
         'verification_target': verification['target'] if verification else None,
+        # Where this campaign's money may be sent (see _resolve_payout_target):
+        # an organization's own numbers, or -- individuals -- saved payout destinations.
+        'payout_target': payout_target,
     }
 
 
@@ -171,6 +228,7 @@ def request_payout(user, validated_data):
     from services.organization_service import check_campaign_access
 
     campaign_id = validated_data.pop('campaign_id')
+    step_up_code = validated_data.pop('step_up_code', '')
 
     # Lock the campaign row to prevent concurrent over-withdrawals
     campaign = Campaign.objects.select_for_update().filter(pk=campaign_id).first()
@@ -184,6 +242,8 @@ def request_payout(user, validated_data):
     block_reasons = get_payout_block_reasons(campaign)
     if block_reasons:
         raise ValidationError(' '.join(r['message'] for r in block_reasons))
+
+    payout_provider, payout_phone = _resolve_payout_target(user, campaign, validated_data)
 
     # Sum all active (non-failed, non-cancelled) payouts against this campaign
     active_statuses = [Payout.Status.PENDING, Payout.Status.PROCESSING, Payout.Status.COMPLETED]
@@ -201,7 +261,7 @@ def request_payout(user, validated_data):
             f'Requested amount D{amount} exceeds available balance D{available}.'
         )
 
-    provider = validated_data.get('provider', 'wave')
+    provider = payout_provider
     fee, provider_fee, pre_provider_net, net = _compute_payout_fees(amount, provider)
     if fee is None:
         raise ValidationError('Could not verify the payout network fee right now. Please try again shortly.')
@@ -227,6 +287,11 @@ def request_payout(user, validated_data):
             'Please try again shortly or contact support if this persists.'
         )
 
+    # Last check before money moves, so an earlier validation failure doesn't
+    # burn the code -- but still ahead of Payout creation and the disbursement.
+    # The code is single-use: a retry needs a fresh one.
+    step_up_service.verify_user_code(user, step_up_service.PURPOSE_PAYOUT, step_up_code)
+
     reference = f'PO-{uuid.uuid4().hex[:12].upper()}'
 
     payout = Payout.objects.create(
@@ -238,6 +303,8 @@ def request_payout(user, validated_data):
         net_amount=net,
         reference=reference,
         status=Payout.Status.PROCESSING,
+        provider=payout_provider,
+        phone=payout_phone,
         **validated_data,
     )
 
@@ -248,8 +315,8 @@ def request_payout(user, validated_data):
         result = get_gateway('modempay').request_disbursement(
             reference=reference,
             net_amount=net,
-            phone=validated_data.get('phone', ''),
-            method=validated_data.get('provider', 'wave'),
+            phone=payout_phone,
+            method=payout_provider,
             beneficiary_name=user.full_name,
         )
     except DjangoValidationError as e:
@@ -320,8 +387,9 @@ def request_payout(user, validated_data):
             link=f'/my-campaigns/{campaign.slug}',
         )
 
-    from emails.tasks import send_payout_update_email_task
+    from emails.tasks import send_payout_update_email_task, send_payout_requested_notice_task
     from sms.tasks import send_payout_update_sms_task
+    transaction.on_commit(lambda: send_payout_requested_notice_task.delay(str(payout.id)))
     transaction.on_commit(lambda: send_payout_update_email_task.delay(str(payout.id)))
     transaction.on_commit(lambda: send_payout_update_sms_task.delay(str(payout.id)))
 

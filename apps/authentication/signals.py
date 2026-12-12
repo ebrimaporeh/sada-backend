@@ -21,5 +21,9 @@ def handle_password_reset_completed(sender, user, **kwargs):
     proving they control it)."""
     import services.audit_service as audit_service
     from apps.audit.models import AuditLog
+    from services.auth_service import revoke_all_refresh_tokens
 
+    # Whoever knew the old password (or held a stolen session) is signed out
+    # everywhere; the person who just reset it logs in again with the new one.
+    revoke_all_refresh_tokens(user)
     audit_service.log(user, AuditLog.Action.USER_PASSWORD_RESET, None, f'{user.full_name} reset their password')

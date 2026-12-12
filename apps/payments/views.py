@@ -8,10 +8,12 @@ from permissions.roles import Resource
 from .models import PlatformSettings
 from .serializers import (
     PayoutCreateSerializer, PayoutSerializer, PayoutFeePreviewSerializer, PlatformSettingsSerializer,
+    PayoutDestinationSerializer, PayoutDestinationCreateSerializer, PayoutDestinationConfirmSerializer,
 )
 import services.payment_service as payment_service
 from throttling.base import PayoutThrottle
 import services.audit_service as audit_service
+import services.payout_destination_service as payout_destination_service
 from apps.audit.models import AuditLog
 
 
@@ -42,6 +44,75 @@ class PayoutRequestView(APIView):
         )
         out = PayoutSerializer(payout)
         return payment_service.success_response({'payout': out.data}, status_code=status.HTTP_201_CREATED)
+
+
+class PayoutDestinationListCreateView(APIView):
+    """The signed-in user's saved payout numbers (individual campaigns pay out
+    only to these). Adding one needs a `payout_destination` step-up code."""
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary='List my saved payout numbers', responses={200: PayoutDestinationSerializer(many=True)})
+    def get(self, request):
+        data = PayoutDestinationSerializer(payout_destination_service.list_destinations(request.user), many=True).data
+        return payment_service.success_response({'destinations': data})
+
+    @extend_schema(
+        summary='Add a payout number (step-up code required; confirmed by SMS; 48h waiting period)',
+        request=PayoutDestinationCreateSerializer, responses={201: PayoutDestinationSerializer},
+    )
+    def post(self, request):
+        serializer = PayoutDestinationCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        destination = payout_destination_service.add_destination(
+            request.user, serializer.validated_data['provider'], serializer.validated_data['phone'],
+            serializer.validated_data.get('step_up_code', ''),
+        )
+        audit_service.log(
+            request.user, AuditLog.Action.PAYOUT_DESTINATION_ADDED, destination,
+            f'{request.user.full_name} added a payout number',
+        )
+        return payment_service.success_response(
+            {'destination': PayoutDestinationSerializer(destination).data},
+            message='We texted a code to that number. Enter it to confirm.', status_code=status.HTTP_201_CREATED,
+        )
+
+
+class PayoutDestinationDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary='Remove a saved payout number', responses={200: None})
+    def delete(self, request, pk):
+        destination = payout_destination_service.remove_destination(request.user, pk)
+        audit_service.log(
+            request.user, AuditLog.Action.PAYOUT_DESTINATION_REMOVED, destination,
+            f'{request.user.full_name} removed a payout number',
+        )
+        return payment_service.success_response({}, message='Payout number removed.')
+
+
+class PayoutDestinationConfirmView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary='Confirm a payout number with the code texted to it',
+                   request=PayoutDestinationConfirmSerializer, responses={200: PayoutDestinationSerializer})
+    def post(self, request, pk):
+        serializer = PayoutDestinationConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        destination = payout_destination_service.confirm_destination(request.user, pk, serializer.validated_data['code'])
+        audit_service.log(
+            request.user, AuditLog.Action.PAYOUT_DESTINATION_CONFIRMED, destination,
+            f'{request.user.full_name} confirmed a payout number',
+        )
+        return payment_service.success_response({'destination': PayoutDestinationSerializer(destination).data})
+
+
+class PayoutDestinationResendView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary='Text a new confirmation code to a pending payout number', responses={200: None})
+    def post(self, request, pk):
+        payout_destination_service.resend_confirmation_code(request.user, pk)
+        return payment_service.success_response({}, message='We texted a new code.')
 
 
 class PayoutEligibilityView(APIView):

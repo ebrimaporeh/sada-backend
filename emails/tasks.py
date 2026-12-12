@@ -314,6 +314,56 @@ def send_organization_member_removed_email_task(self, user_id, organization_id):
 
 
 @shared_task(**RETRY_KWARGS)
+def send_step_up_code_email_task(self, user_id, code, purpose):
+    from apps.users.models import User
+    from emails.service import email_service
+    try:
+        user = User.objects.get(pk=user_id)
+    except User.DoesNotExist:
+        logger.warning('send_step_up_code_email_task: user %s not found', user_id)
+        return
+    _retry_on_failure(self, email_service.send_step_up_code_email(user, code, purpose), f'step-up code to user {user_id}')
+
+
+@shared_task(**RETRY_KWARGS)
+def send_payout_destination_added_email_task(self, destination_id):
+    from apps.payments.models import PayoutDestination
+    from emails.service import email_service
+    try:
+        destination = PayoutDestination.objects.select_related('user').get(pk=destination_id)
+    except PayoutDestination.DoesNotExist:
+        logger.warning('send_payout_destination_added_email_task: %s not found', destination_id)
+        return
+    _retry_on_failure(
+        self, email_service.send_payout_destination_added_email(destination),
+        f'payout destination notice for {destination_id}',
+    )
+
+
+@shared_task(**RETRY_KWARGS)
+def send_payout_requested_notice_task(self, payout_id):
+    """SEC-26: tell the Owner and every withdraw_funds holder (by email and, if
+    SMS is on, text) that a payout was requested. Each recipient is attempted
+    independently so one bad address can't suppress the rest."""
+    from apps.payments.models import Payout
+    from emails.service import email_service
+    from services.payment_service import get_payout_notice_recipients
+    from sms.service import sms_service
+    try:
+        payout = Payout.objects.select_related(
+            'campaign', 'campaign__owner', 'campaign__organization', 'requested_by',
+        ).get(pk=payout_id)
+    except Payout.DoesNotExist:
+        logger.warning('send_payout_requested_notice_task: payout %s not found', payout_id)
+        return
+    results = []
+    for recipient in get_payout_notice_recipients(payout.campaign):
+        results.append(email_service.send_payout_requested_notice_email(recipient, payout))
+        sms_service.send_payout_requested_notice_sms(recipient, payout)
+    _retry_on_failure(self, all(results), f'payout request notice for payout {payout_id}')
+
+
+@shared_task(**RETRY_KWARGS)
 def send_recovery_email_change_notice_email_task(self, request_id):
     from apps.users.models import OrganizationChangeRequest
     from emails.service import email_service

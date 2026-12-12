@@ -48,6 +48,9 @@ class AuditLog(BaseModel):
         PAYMENT_REFUNDED = 'payment.refunded', 'Refunded Payment'
         PAYOUT_REQUESTED = 'payout.requested', 'Requested Payout'
         PAYOUT_STATUS_CHANGED = 'payout.status_changed', 'Payout Status Changed'
+        PAYOUT_DESTINATION_ADDED = 'payout.destination_added', 'Added Payout Number'
+        PAYOUT_DESTINATION_CONFIRMED = 'payout.destination_confirmed', 'Confirmed Payout Number'
+        PAYOUT_DESTINATION_REMOVED = 'payout.destination_removed', 'Removed Payout Number'
         # Organizations
         ORGANIZATION_CREATED = 'organization.created', 'Created Organization'
         ORGANIZATION_OWNERSHIP_TRANSFERRED = 'organization.ownership_transferred', 'Transferred Ownership'
@@ -86,6 +89,9 @@ class AuditLog(BaseModel):
         Action.PAYMENT_REFUNDED: 'refunded',
         Action.PAYOUT_REQUESTED: 'requested',
         Action.PAYOUT_STATUS_CHANGED: 'updated',
+        Action.PAYOUT_DESTINATION_ADDED: 'added',
+        Action.PAYOUT_DESTINATION_CONFIRMED: 'confirmed',
+        Action.PAYOUT_DESTINATION_REMOVED: 'removed',
         Action.ORGANIZATION_CREATED: 'created',
         Action.ORGANIZATION_OWNERSHIP_TRANSFERRED: 'updated',
         Action.ORGANIZATION_MEMBER_REMOVED: 'removed',

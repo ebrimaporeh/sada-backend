@@ -23,9 +23,8 @@ from apps.users.models import User
 import services.campaign_service as campaign_service
 import services.payment_service as payment_service
 from tests.test_organizations import make_member, make_org_and_owner
+from tests.payout_helpers import clear_shared_cache, payout_data
 from tests.test_payments import make_campaign
-
-PAYOUT = {'amount': Decimal('100.00'), 'provider': 'wave', 'phone': '+220877000000'}
 
 
 def make_admin(email='gate-admin@example.com'):
@@ -33,7 +32,7 @@ def make_admin(email='gate-admin@example.com'):
 
 
 def request_payout(user, campaign, **overrides):
-    return payment_service.request_payout(user, {'campaign_id': campaign.id, **PAYOUT, **overrides})
+    return payment_service.request_payout(user, payout_data(user, campaign, **overrides))
 
 
 def mock_gateway(test):

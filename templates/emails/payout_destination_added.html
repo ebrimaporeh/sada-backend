@@ -1,0 +1,20 @@
+{% extends "emails/base.html" %}
+{% block subject %}A payout number was added to your account{% endblock %}
+{% block content %}
+<h2 style="margin: 0 0 4px; color: #18181b; font-size: 20px;">A payout number was added</h2>
+<p>Hi {{ user.first_name|default:user.email }},</p>
+<p>
+  A {{ provider }} number ending <strong>{{ masked_phone }}</strong> was added as a place to send your withdrawals
+  on {{ site_name }}.
+</p>
+<div class="card">
+  <p style="margin: 0;">
+    It has to be confirmed by a code sent to that number, and can't receive a withdrawal until
+    <strong>{{ usable_from|date:"j M Y, H:i" }} UTC</strong> (a 48-hour waiting period).
+  </p>
+</div>
+<p><strong>If this wasn't you</strong>, someone may have access to your account. Remove the number under Settings,
+change your password, and contact support.</p>
+<a href="{{ frontend_url }}/settings" class="btn-secondary">Review payout numbers</a>
+{% endblock %}
+{% block footer_note %}{% endblock %}

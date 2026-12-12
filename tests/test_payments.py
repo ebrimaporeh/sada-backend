@@ -17,6 +17,7 @@ from apps.ledger.models import LedgerEntry
 from services import donation_service, payment_service
 from services.gateways.registry import get_gateway, GATEWAYS
 from services.gateways.modempay import ModemPayGateway
+from tests.payout_helpers import payout_data
 
 
 def make_campaign(**kwargs):
@@ -1244,12 +1245,7 @@ class RequestPayoutGatewayTest(APITestCase):
         mock_balance.return_value = {'available_balance': 1000, 'payout_balance': 1000}
         mock_disburse.return_value = {'id': 'tr_live_123', 'status': 'completed'}
 
-        payout = payment_service.request_payout(self.owner, {
-            'campaign_id': self.campaign.id,
-            'amount': Decimal('100.00'),
-            'provider': 'wave',
-            'phone': '+220877000000',
-        })
+        payout = payment_service.request_payout(self.owner, payout_data(self.owner, self.campaign))
         self.assertEqual(payout.status, Payout.Status.COMPLETED)
         self.assertEqual(payout.provider_reference, 'tr_live_123')
         self.assertGreater(payout.net_amount, Decimal('0'))
@@ -1261,12 +1257,7 @@ class RequestPayoutGatewayTest(APITestCase):
         mock_fee.return_value = Decimal('1.00')
         mock_balance.return_value = None
         with self.assertRaises(ValidationError):
-            payment_service.request_payout(self.owner, {
-                'campaign_id': self.campaign.id,
-                'amount': Decimal('100.00'),
-                'provider': 'wave',
-                'phone': '+220877000000',
-            })
+            payment_service.request_payout(self.owner, payout_data(self.owner, self.campaign))
 
     @patch('services.modempay_service.get_client')
     @patch('services.modempay_service.get_balance')
@@ -1295,12 +1286,7 @@ class RequestPayoutGatewayTest(APITestCase):
         )
 
         with self.settings(DEMO_MODE=False):
-            payout = payment_service.request_payout(self.owner, {
-                'campaign_id': self.campaign.id,
-                'amount': Decimal('100.00'),
-                'provider': 'wave',
-                'phone': '+220877000000',
-            })
+            payout = payment_service.request_payout(self.owner, payout_data(self.owner, self.campaign))
         self.assertEqual(payout.status, Payout.Status.FAILED)
         self.assertEqual(payout.notes, 'Amount for transfer cannot exceed GMD 5,000.00')
 
@@ -1321,12 +1307,7 @@ class RequestPayoutGatewayTest(APITestCase):
         mock_balance.return_value = {'available_balance': 1000, 'payout_balance': 1000}
         mock_disburse.return_value = None
 
-        payout = payment_service.request_payout(self.owner, {
-            'campaign_id': self.campaign.id,
-            'amount': Decimal('100.00'),
-            'provider': 'wave',
-            'phone': '+220877000000',
-        })
+        payout = payment_service.request_payout(self.owner, payout_data(self.owner, self.campaign))
         self.assertEqual(payout.status, Payout.Status.FAILED)
         self.assertEqual(payout.notes, 'The payment provider could not process this withdrawal.')
 
@@ -1348,16 +1329,15 @@ class RequestPayoutGatewayTest(APITestCase):
 
         self.client.force_authenticate(self.owner)
         with self.settings(DEMO_MODE=False):
-            response = self.client.post('/api/v1/payments/payouts/', {
-                'campaign_id': str(self.campaign.id),
-                'amount': '100.00',
-                'provider': 'wave',
-                'phone': '+220877000000',
-            })
+            body = payout_data(self.owner, self.campaign)
+            body['campaign_id'] = str(self.campaign.id)
+            body['destination_id'] = str(body['destination_id'])
+            body['amount'] = '100.00'
+            response = self.client.post('/api/v1/payments/payouts/', body, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        payout_data = response.data['data']['payout']
-        self.assertEqual(payout_data['status'], 'failed')
-        self.assertEqual(payout_data['notes'], 'Amount for transfer cannot exceed GMD 5,000.00')
+        returned = response.data['data']['payout']
+        self.assertEqual(returned['status'], 'failed')
+        self.assertEqual(returned['notes'], 'Amount for transfer cannot exceed GMD 5,000.00')
 
 
 class AdminDonationCampaignFilterTest(APITestCase):

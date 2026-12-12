@@ -104,6 +104,30 @@ class SmsService:
         message = message_by_status.get(payout.status, f'Withdrawal update for "{payout.campaign.title}": {payout.status}.')
         return self._send(owner.phone, message)
 
+    def send_payout_destination_code_sms(self, destination, code: str) -> bool:
+        # Goes to the number being registered, to prove its holder agrees.
+        return self._send(
+            destination.phone,
+            f'{code} is your {self._site_name()} code to confirm this payout number. '
+            'If you did not expect this, ignore this message.',
+        )
+
+    def send_payout_destination_added_sms(self, user, destination) -> bool:
+        from utils.helpers import mask_phone
+        return self._send(
+            user.phone,
+            f'A payout number ({mask_phone(destination.phone)}) was added to your {self._site_name()} account. '
+            f'It can be used from {destination.usable_from:%d %b %H:%M} UTC. Not you? Remove it and change your password now.',
+        )
+
+    def send_payout_requested_notice_sms(self, recipient, payout) -> bool:
+        from utils.helpers import mask_phone
+        return self._send(
+            recipient.phone,
+            f'{self._site_name()}: a withdrawal of D{payout.amount} to {mask_phone(payout.phone)} was requested '
+            f'from "{payout.campaign.title}". Not expected? Contact support immediately.',
+        )
+
     def _site_name(self) -> str:
         from apps.common.models import SiteSettings
         return SiteSettings.get_solo().site_name

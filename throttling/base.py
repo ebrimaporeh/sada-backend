@@ -54,6 +54,13 @@ class PayoutThrottle(_DevBypassUserThrottle):
     rate = '5/hour'
 
 
+class StepUpRequestThrottle(_DevBypassUserThrottle):
+    # Each request sends an email; the per-code 60s cooldown covers bursts,
+    # this caps what a hijacked session can send in an hour.
+    scope = 'step_up_request'
+    rate = '10/hour'
+
+
 class DonationCreateThrottle(_DevBypassAnonThrottle):
     scope = 'donation_create'
     rate = '20/hour'

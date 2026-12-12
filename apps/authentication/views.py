@@ -12,10 +12,13 @@ import services.audit_service as audit_service
 from apps.audit.models import AuditLog
 from services.google_oauth_service import verify_google_token, get_or_create_google_user, link_google_account
 from apps.users.serializers import UserSerializer
-from throttling.base import LoginThrottle, RegisterThrottle, ResendVerificationThrottle, PasswordResetRequestThrottle
+from services import step_up_service
+from throttling.base import (
+    LoginThrottle, RegisterThrottle, ResendVerificationThrottle, PasswordResetRequestThrottle, StepUpRequestThrottle,
+)
 from .serializers import (
     RegisterSerializer, LoginSerializer, ChangePasswordSerializer, GoogleOAuthSerializer,
-    SetPasswordSerializer, RequestPasswordResetSerializer,
+    SetPasswordSerializer, RequestPasswordResetSerializer, StepUpRequestSerializer,
 )
 
 
@@ -91,12 +94,14 @@ class ChangePasswordView(APIView):
     def post(self, request):
         serializer = ChangePasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        auth_service.change_password(
+        tokens = auth_service.change_password(
             user=request.user,
             old_password=serializer.validated_data['old_password'],
             new_password=serializer.validated_data['new_password'],
         )
-        return Response({'success': True, 'message': 'Password changed successfully.'})
+        # Every earlier refresh token was just revoked; this caller gets a
+        # fresh pair so their own session carries on.
+        return Response({'success': True, 'message': 'Password changed successfully.', 'data': {'tokens': tokens}})
 
 
 @extend_schema(tags=['Authentication'])
@@ -109,8 +114,27 @@ class SetPasswordView(APIView):
     def post(self, request):
         serializer = SetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        auth_service.set_password(user=request.user, new_password=serializer.validated_data['new_password'])
-        return Response({'success': True, 'message': 'Password set successfully.'})
+        tokens = auth_service.set_password(user=request.user, new_password=serializer.validated_data['new_password'])
+        return Response({'success': True, 'message': 'Password set successfully.', 'data': {'tokens': tokens}})
+
+
+@extend_schema(tags=['Authentication'])
+class StepUpRequestView(APIView):
+    """Emails the signed-in account a one-time code for a sensitive action
+    (a payout, or adding a payout number). The code is entered in the body of
+    that action's own request. Always goes to the account's own address."""
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [StepUpRequestThrottle]
+
+    @extend_schema(request=StepUpRequestSerializer, responses={200: None})
+    def post(self, request):
+        serializer = StepUpRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        expires_in = step_up_service.request_user_code(request.user, serializer.validated_data['purpose'])
+        return Response({
+            'success': True, 'message': 'We emailed you a verification code.',
+            'data': {'expires_in': expires_in},
+        })
 
 
 @extend_schema(tags=['Authentication'])

@@ -241,3 +241,47 @@ class WebhookEvent(BaseModel):
 
     def __str__(self):
         return f'{self.gateway}:{self.event_id} ({self.status})'
+
+
+class PayoutDestination(BaseModel):
+    """A mobile-money number an individual may be paid out to. A payout to an
+    individual can only go to one of these -- never a number typed into the
+    withdrawal request -- so a stolen session can't point money at itself
+    without first registering a number, and registering one is slow and loud:
+    it needs an emailed step-up code, the number itself must confirm by SMS,
+    it only becomes usable after a cooling-off period (`usable_from`), and the
+    account holder is told by email and SMS the moment it's added.
+
+    Organization payouts don't use this: they may only go to the
+    organization's own phone/phone_2, which already need admin approval to change.
+    """
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Awaiting SMS confirmation'
+        ACTIVE = 'active', 'Confirmed'
+        REMOVED = 'removed', 'Removed'
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='payout_destinations')
+    provider = models.CharField(max_length=20, choices=Payout.Provider.choices)
+    phone = models.CharField(max_length=20)  # E.164, +220XXXXXXXXX
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    # Not usable for a payout before this, even once confirmed.
+    usable_from = models.DateTimeField()
+    removed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'provider', 'phone'],
+                condition=~models.Q(status='removed'),
+                name='unique_live_payout_destination',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.provider} {self.phone} ({self.status})'
+
+    def is_usable(self, now=None):
+        from django.utils import timezone
+        return self.status == self.Status.ACTIVE and self.usable_from <= (now or timezone.now())

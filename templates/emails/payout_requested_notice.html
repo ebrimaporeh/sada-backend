@@ -1,0 +1,13 @@
+{% extends "emails/base.html" %}
+{% block subject %}A withdrawal was requested{% endblock %}
+{% block content %}
+<h2 style="margin: 0 0 4px; color: #18181b; font-size: 20px;">A withdrawal was requested</h2>
+<p>Hi {{ recipient.first_name|default:recipient.email }},</p>
+<p>
+  {% if is_requester %}You requested{% else %}<strong>{{ requested_by }}</strong> requested{% endif %}
+  a withdrawal of <strong>D{{ amount }}</strong> from <strong>{{ campaign_title }}</strong>{% if organization_name %}
+  ({{ organization_name }}){% endif %}, to a {{ provider }} number ending <strong>{{ masked_phone }}</strong>.
+</p>
+<p><strong>If this wasn't expected</strong>, contact support straight away and change your password.</p>
+{% endblock %}
+{% block footer_note %}{% endblock %}

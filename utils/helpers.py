@@ -34,6 +34,13 @@ def format_date(dt: datetime, fmt: str = '%Y-%m-%d') -> str:
     return dt.strftime(fmt)
 
 
+def mask_phone(raw: str) -> str:
+    """'+220 ••• ••12' style -- enough for someone to recognise their own
+    number in an alert without printing it in full."""
+    digits = re.sub(r'\D', '', raw or '')
+    return f'+220 ••• ••{digits[-2:]}' if len(digits) >= 2 else '••••'
+
+
 def to_e164_gambia(raw: str) -> str:
     """Normalize a stored phone number (e.g. '+220 7612345', the format
     apps.users.models.User.phone/seeders use) to the E.164 Jokoor's SMS API

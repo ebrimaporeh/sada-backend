@@ -1,7 +1,7 @@
 from decimal import Decimal
 from rest_framework import serializers
 from utils.validators import validate_gambia_phone
-from .models import Payment, Payout, PlatformSettings
+from .models import Payment, Payout, PayoutDestination, PlatformSettings
 
 
 class PaymentSerializer(serializers.ModelSerializer):
@@ -12,10 +12,18 @@ class PaymentSerializer(serializers.ModelSerializer):
 
 class PayoutCreateSerializer(serializers.ModelSerializer):
     campaign_id = serializers.UUIDField(write_only=True)
+    # Individual campaigns pay out only to a saved PayoutDestination; organization
+    # campaigns to one of the organization's own two numbers (`phone`).
+    # request_payout enforces which applies. `provider` is only used for org payouts
+    # (a saved destination carries its own).
+    destination_id = serializers.UUIDField(write_only=True, required=False)
+    # Emailed by POST /auth/step-up/ (purpose "payout"); one code, one payout.
+    step_up_code = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=12)
 
     class Meta:
         model = Payout
-        fields = ['campaign_id', 'amount', 'provider', 'phone']
+        fields = ['campaign_id', 'amount', 'provider', 'phone', 'destination_id', 'step_up_code']
+        extra_kwargs = {'provider': {'required': False}, 'phone': {'required': False}}
 
     def validate_amount(self, value):
         if value <= 0:
@@ -114,3 +122,40 @@ class PlatformSettingsSerializer(serializers.ModelSerializer):
                 'Cannot enable Stripe - STRIPE_SECRET_KEY is not configured on this server.'
             )
         return value
+
+
+class PayoutDestinationSerializer(serializers.ModelSerializer):
+    can_use = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PayoutDestination
+        fields = ['id', 'provider', 'phone', 'status', 'confirmed_at', 'usable_from', 'can_use', 'created_at']
+        read_only_fields = fields
+
+    def get_can_use(self, obj):
+        return obj.is_usable()
+
+
+class PayoutDestinationCreateSerializer(serializers.Serializer):
+    provider = serializers.ChoiceField(choices=Payout.Provider.choices)
+    phone = serializers.CharField()
+    step_up_code = serializers.CharField(allow_blank=True, required=False, max_length=12)
+
+    def validate_phone(self, value):
+        phone = validate_gambia_phone(value)
+        if not phone:
+            raise serializers.ValidationError('Enter a phone number.')
+        return phone
+
+    def validate_provider(self, value):
+        from services.gateways.registry import get_gateway
+        supported = get_gateway('modempay').supported_payout_methods
+        if value not in supported:
+            raise serializers.ValidationError(
+                f'Withdrawals are only supported via {" or ".join(sorted(supported))} at this time.'
+            )
+        return value
+
+
+class PayoutDestinationConfirmSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=12)

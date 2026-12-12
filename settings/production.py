@@ -38,7 +38,16 @@ CACHES = {
         # For Redis, replace with:
         # 'BACKEND': 'django_redis.cache.RedisCache',
         # 'LOCATION': config('REDIS_URL'),
-    }
+    },
+    # Step-up codes (payout confirmation) -- shared by all web workers, and a
+    # Redis outage fails those actions closed rather than affecting login or
+    # throttling, which stay on the per-process default cache above.
+    'shared': {
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': REDIS_URL,
+        'KEY_PREFIX': 'sada',
+        'OPTIONS': {'socket_timeout': 2, 'socket_connect_timeout': 2},
+    },
 }
 
 # ─── Logging ─────────────────────────────────────────────────────────────────

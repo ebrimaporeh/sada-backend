@@ -14,6 +14,7 @@ from apps.organizations.permissions import OrganizationPermission, ALL_ORGANIZAT
 import services.organization_service as organization_service
 import services.campaign_service as campaign_service
 import services.payment_service as payment_service
+from tests.payout_helpers import payout_data
 
 
 def make_org_type(**kwargs):
@@ -702,9 +703,7 @@ class PayoutOrganizationPermissionTest(APITestCase):
         campaign = make_campaign(owner=self.owner, organization=self.org, raised=Decimal('500.00'))
         treasurer, _ = make_member(self.org, permissions=[OrganizationPermission.WITHDRAW_FUNDS])
 
-        payout = payment_service.request_payout(treasurer, {
-            'campaign_id': campaign.id, 'amount': Decimal('100.00'), 'provider': 'wave', 'phone': '+220877000000',
-        })
+        payout = payment_service.request_payout(treasurer, payout_data(treasurer, campaign))
         self.assertEqual(payout.campaign, campaign)
 
     def test_non_member_gets_404_for_org_campaign_payout(self):

@@ -72,6 +72,10 @@ class RequestPasswordResetSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
 
+class StepUpRequestSerializer(serializers.Serializer):
+    purpose = serializers.ChoiceField(choices=['payout', 'payout_destination'])
+
+
 class TokenResponseSerializer(serializers.Serializer):
     access = serializers.CharField()
     refresh = serializers.CharField()

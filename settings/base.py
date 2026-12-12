@@ -292,6 +292,14 @@ SMS_PROVIDERS = {
 # server never blocks the request that triggered the send.
 
 REDIS_URL = config('REDIS_URL', default='redis://localhost:6379/0')
+
+# 'default' stays per-process (throttle counters etc.). 'shared' must be
+# visible to every web worker -- one-time step-up codes are issued by one
+# request and checked by another -- so production points it at Redis.
+CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    'shared': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'shared'},
+}
 CELERY_BROKER_URL = config('CELERY_BROKER_URL', default=REDIS_URL)
 CELERY_RESULT_BACKEND = config('CELERY_RESULT_BACKEND', default=REDIS_URL)
 CELERY_ACCEPT_CONTENT = ['json']

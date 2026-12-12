@@ -141,3 +141,25 @@ def send_payout_update_sms_task(payout_id):
         return
     owner = payout.requested_by or payout.campaign.owner
     sms_service.send_payout_update_sms(owner, payout)
+
+
+@shared_task
+def send_payout_destination_code_sms_task(destination_id, code):
+    from apps.payments.models import PayoutDestination
+    from .service import sms_service
+    destination = PayoutDestination.objects.filter(pk=destination_id).first()
+    if destination is None:
+        logger.warning('send_payout_destination_code_sms_task: %s not found', destination_id)
+        return
+    sms_service.send_payout_destination_code_sms(destination, code)
+
+
+@shared_task
+def send_payout_destination_added_sms_task(destination_id):
+    from apps.payments.models import PayoutDestination
+    from .service import sms_service
+    destination = PayoutDestination.objects.select_related('user').filter(pk=destination_id).first()
+    if destination is None:
+        logger.warning('send_payout_destination_added_sms_task: %s not found', destination_id)
+        return
+    sms_service.send_payout_destination_added_sms(destination.user, destination)

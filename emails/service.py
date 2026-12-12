@@ -62,6 +62,46 @@ class EmailService:
             context={'user': user},
         )
 
+    def send_step_up_code_email(self, user, code: str, purpose: str) -> bool:
+        from services.step_up_service import PURPOSES, CODE_TTL_SECONDS
+        return self._send(
+            to=user.email,
+            subject=f'Your {self._site_name()} verification code: {code}',
+            template='emails/step_up_code.html',
+            context={
+                'user': user, 'code': code, 'action': PURPOSES.get(purpose, 'confirm an action'),
+                'minutes': CODE_TTL_SECONDS // 60,
+            },
+        )
+
+    def send_payout_destination_added_email(self, destination) -> bool:
+        from utils.helpers import mask_phone
+        return self._send(
+            to=destination.user.email,
+            subject=f'A payout number was added to your {self._site_name()} account',
+            template='emails/payout_destination_added.html',
+            context={
+                'user': destination.user, 'masked_phone': mask_phone(destination.phone),
+                'provider': destination.get_provider_display(), 'usable_from': destination.usable_from,
+            },
+        )
+
+    def send_payout_requested_notice_email(self, recipient, payout) -> bool:
+        from utils.helpers import mask_phone
+        campaign = payout.campaign
+        return self._send(
+            to=recipient.email,
+            subject=f'Withdrawal of D{payout.amount} requested from "{campaign.title}"',
+            template='emails/payout_requested_notice.html',
+            context={
+                'recipient': recipient, 'campaign_title': campaign.title, 'amount': payout.amount,
+                'masked_phone': mask_phone(payout.phone), 'provider': payout.get_provider_display(),
+                'requested_by': (payout.requested_by.full_name or payout.requested_by.email) if payout.requested_by else 'Someone',
+                'is_requester': bool(payout.requested_by_id and payout.requested_by_id == recipient.pk),
+                'organization_name': campaign.organization.organization_name if campaign.organization_id and campaign.organization else '',
+            },
+        )
+
     def send_verification_email(self, user, verification_url: str) -> bool:
         return self._send(
             to=user.email,
