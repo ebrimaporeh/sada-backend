@@ -155,6 +155,14 @@ class User(AbstractBaseUser, PermissionsMixin):
     def is_google_linked(self):
         return bool(self.google_sub)
 
+    def eligible_for_reset(self):
+        # Mirrors the is_active check in services/auth_service.login_user --
+        # is_deleted accounts are always also deactivated (see is_deleted's
+        # comment above), so this alone covers both cases. Unlike login,
+        # email_verified is NOT required here: a user who never verified
+        # their email still needs a working password-reset path.
+        return self.is_active
+
 
 class IdentityVerification(BaseModel):
     """A user's submission of a government ID for manual admin review.
