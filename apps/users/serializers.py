@@ -258,6 +258,9 @@ class IdentityVerificationSerializer(serializers.ModelSerializer):
     user_name = serializers.CharField(source='user.full_name', read_only=True)
     user_email = serializers.CharField(source='user.email', read_only=True)
     reviewed_by_name = serializers.SerializerMethodField()
+    # Masked (last 4) for the owner and for admins alike -- the full number is
+    # never returned by any endpoint. Reviewers compare it against the photo.
+    id_number = serializers.SerializerMethodField()
     id_photo_front = serializers.SerializerMethodField()
     id_photo_back = serializers.SerializerMethodField()
 
@@ -272,7 +275,13 @@ class IdentityVerificationSerializer(serializers.ModelSerializer):
     def get_reviewed_by_name(self, obj):
         return obj.reviewed_by.full_name if obj.reviewed_by else None
 
+    def get_id_number(self, obj):
+        from utils.helpers import mask_id_number
+        return mask_id_number(obj.id_number)
+
     def get_id_photo_front(self, obj):
+        # Presigned, 5-minute URL from the private bucket -- fresh on every
+        # request, so never cached or stored by the client beyond that.
         request = self.context.get('request')
         if obj.id_photo_front and request:
             return request.build_absolute_uri(obj.id_photo_front.url)

@@ -184,8 +184,18 @@ class IdentityVerification(BaseModel):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='verification_requests')
     id_type = models.CharField(max_length=20, choices=IdType.choices)
     id_number = models.CharField(max_length=50)
-    id_photo_front = models.ImageField(upload_to=identity_photo_front_path, validators=[validate_image_size])
-    id_photo_back = models.ImageField(upload_to=identity_photo_back_path, null=True, blank=True, validators=[validate_image_size])
+    # Government ID photos: private bucket (utils.storage.VerificationDocumentStorage),
+    # same as OrganizationVerification's documents -- .url is a 5-minute presigned
+    # link, never a permanent public one. Deleted RETENTION_DAYS after review
+    # (see services.verification_service.purge_reviewed_id_photos).
+    id_photo_front = models.ImageField(
+        upload_to=identity_photo_front_path, validators=[validate_image_size],
+        storage=get_verification_storage(),
+    )
+    id_photo_back = models.ImageField(
+        upload_to=identity_photo_back_path, null=True, blank=True, validators=[validate_image_size],
+        storage=get_verification_storage(),
+    )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     rejection_reason = models.TextField(blank=True)
     reviewed_by = models.ForeignKey(

@@ -34,6 +34,19 @@ def format_date(dt: datetime, fmt: str = '%Y-%m-%d') -> str:
     return dt.strftime(fmt)
 
 
+def mask_id_number(raw: str) -> str:
+    """'••••1234' -- the last four characters of a government ID number, for
+    showing a person (or a reviewer) which ID this is without ever putting the
+    full number in an API response. Anything of four characters or fewer is
+    fully masked, so a short number is never revealed whole."""
+    value = (raw or '').strip()
+    if not value:
+        return ''
+    if len(value) <= 4:
+        return '••••'
+    return f'••••{value[-4:]}'
+
+
 def mask_phone(raw: str) -> str:
     """'+220 ••• ••12' style -- enough for someone to recognise their own
     number in an alert without printing it in full."""

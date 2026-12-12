@@ -206,3 +206,38 @@ def reject_organization_verification(verification_id: str, admin_user: User, rea
 
     send_organization_verification_reviewed_email_task.delay(str(verification.id))
     return verification
+
+
+def purge_reviewed_id_photos(now=None) -> dict:
+    """Retention: deletes the ID photos of every identity verification that was
+    reviewed (approved or rejected) at least settings.ID_PHOTO_RETENTION_DAYS ago.
+    The row, its status and the masked id_number stay; only the images go.
+    Pending requests are never touched. A file that can't be deleted leaves its
+    row as it was, so the next run retries it. Returns counts for logging."""
+    import logging
+    from datetime import timedelta
+    from django.conf import settings
+
+    logger = logging.getLogger(__name__)
+    cutoff = (now or timezone.now()) - timedelta(days=settings.ID_PHOTO_RETENTION_DAYS)
+    candidates = (
+        IdentityVerification.objects
+        .exclude(status=IdentityVerification.Status.PENDING)
+        .filter(reviewed_at__isnull=False, reviewed_at__lte=cutoff)
+        .exclude(id_photo_front='', id_photo_back='')
+    )
+    counts = {'purged': 0, 'failed': 0}
+    for verification in candidates.iterator():
+        try:
+            for field in (verification.id_photo_front, verification.id_photo_back):
+                if field:
+                    field.delete(save=False)
+        except Exception:
+            logger.exception('could not delete ID photos for verification %s', verification.pk)
+            counts['failed'] += 1
+            continue
+        # update() rather than save(): FileField.delete() leaves a NULL name on
+        # the instance, which the non-null front column would reject.
+        IdentityVerification.objects.filter(pk=verification.pk).update(id_photo_front='', id_photo_back='')
+        counts['purged'] += 1
+    return counts

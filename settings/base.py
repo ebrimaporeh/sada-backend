@@ -211,6 +211,11 @@ SUPABASE_STORAGE_BUCKET = config('SUPABASE_STORAGE_BUCKET', default='')
 # private bucket).
 SUPABASE_VERIFICATION_BUCKET = config('SUPABASE_VERIFICATION_BUCKET', default='')
 
+# How long a reviewed (approved or rejected) identity verification keeps its ID
+# photos before the daily purge task deletes them. The verification row, its
+# status and the masked id_number stay.
+ID_PHOTO_RETENTION_DAYS = config('ID_PHOTO_RETENTION_DAYS', default=90, cast=int)
+
 if SUPABASE_STORAGE_BUCKET:
     DEFAULT_FILE_STORAGE = 'storages.backends.s3.S3Storage'
 

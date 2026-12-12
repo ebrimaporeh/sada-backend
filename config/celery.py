@@ -29,6 +29,11 @@ app.conf.beat_schedule = {
     # every 5 minutes since deadline is day-granularity, not gateway-webhook
     # latency, and goal-reached campaigns already notify their owner in real
     # time from the donation that funded them.
+    # Retention: deletes ID photos ID_PHOTO_RETENTION_DAYS after review.
+    'purge-reviewed-id-photos': {
+        'task': 'apps.users.tasks.purge_reviewed_id_photos_task',
+        'schedule': crontab(hour=3, minute=15),
+    },
     'sweep-campaign-lifecycle': {
         'task': 'apps.campaigns.tasks.sweep_campaign_lifecycle_task',
         'schedule': crontab(minute=0),

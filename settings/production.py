@@ -2,6 +2,19 @@ from .base import *
 
 DEBUG = config('DEBUG', default=False, cast=bool)
 
+# ─── Private ID-document storage ─────────────────────────────────────────────
+
+# Government ID photos must live in the private bucket (presigned, short-lived
+# URLs). With this unset get_verification_storage() silently falls back to the
+# default PUBLIC bucket, so refuse to boot rather than quietly put IDs back in
+# permanent public URLs. (Dev/test keep the fallback -- local disk.)
+if not SUPABASE_VERIFICATION_BUCKET.strip():
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured(
+        'SUPABASE_VERIFICATION_BUCKET must be set in production: identity and organization '
+        'verification documents would otherwise be stored in the public media bucket.'
+    )
+
 # ─── Security ─────────────────────────────────────────────────────────────────
 
 SECURE_SSL_REDIRECT = True
