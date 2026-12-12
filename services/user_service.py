@@ -264,6 +264,19 @@ def upload_organization_logo(organization, image_file):
 
 
 def admin_update_user(user: User, requesting_user: User, **data) -> User:
+    from permissions.roles import Resource, user_has_resource
+    import services.audit_service as audit_service
+    from apps.audit.models import AuditLog
+
+    # is_verified / is_active are privileged flags: changing either needs
+    # verifications_edit on top of users_edit/staff_edit, and leaves an audit row.
+    flag_changes = {
+        f: (getattr(user, f), data[f]) for f in ('is_verified', 'is_active')
+        if f in data and data[f] != getattr(user, f)
+    }
+    if flag_changes and not user_has_resource(requesting_user, Resource.VERIFICATIONS_EDIT):
+        raise PermissionDenied('Changing verified or active status requires verifications_edit.')
+
     if user.id == requesting_user.id and 'is_active' in data and not data['is_active']:
         raise ValidationError('You cannot deactivate your own account.')
 
@@ -275,7 +288,15 @@ def admin_update_user(user: User, requesting_user: User, **data) -> User:
         from services import verification_service
         verification_service.revoke_verification(user, requesting_user)
 
-    return update_user(user, **data)
+    updated = update_user(user, **data)
+    if flag_changes:
+        audit_service.log(
+            requesting_user, AuditLog.Action.USER_PROFILE_UPDATED, updated,
+            f"{requesting_user.full_name} changed {updated.full_name}'s "
+            + ', '.join(flag_changes),
+            metadata={f: {'from': old, 'to': new} for f, (old, new) in flag_changes.items()},
+        )
+    return updated
 
 
 def staff_roles() -> set:
@@ -327,6 +348,8 @@ def change_staff_role(user: User, role: str, requesting_user: User) -> User:
 
     if not (requesting_user.is_staff or requesting_user.role == User.Role.ADMIN):
         raise PermissionDenied('Only admins can change staff roles.')
+    if user.id == requesting_user.id:
+        raise PermissionDenied('You cannot change your own role.')
     # Deliberately excludes ADMIN - promoting someone to full admin is
     # sensitive enough that it stays a manual, deliberate action outside
     # this UI, not a dropdown swap. Demoting an existing admin down to a

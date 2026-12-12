@@ -194,6 +194,10 @@ def set_role_resources(slug, resources) -> set:
     return valid
 
 
+# Built-in User.Role values that are not runtime-editable staff roles.
+RESERVED_ROLE_SLUGS = frozenset({'admin', 'user', 'premium'})
+
+
 def create_role(name: str, resources=None):
     """Create a brand-new staff role - a `Role` row plus its backing Group,
     optionally pre-granted `resources`. `slug` is derived from `name` and
@@ -207,6 +211,11 @@ def create_role(name: str, resources=None):
         raise ValueError('Role name is required.')
 
     base_slug = slugify(name)[:30] or 'role'
+    # A role named "Admin"/"User"/"Premium" would slugify onto a built-in
+    # User.Role value, and the group sync would then treat every account
+    # holding that built-in role as a member of this staff role.
+    if base_slug in RESERVED_ROLE_SLUGS:
+        raise ValueError(f'"{name}" is a reserved role name. Choose a different name.')
     slug = base_slug
     attempt = 1
     while Role.objects.filter(slug=slug).exists():

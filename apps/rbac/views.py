@@ -95,6 +95,11 @@ class AdminRolePermissionsUpdateView(APIView):
                 {'success': False, 'message': f'"{role}" is not a runtime-editable role.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if request.user.role == role:
+            return Response(
+                {'success': False, 'message': 'You cannot edit the permissions of your own role.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = RoleResourcesUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 

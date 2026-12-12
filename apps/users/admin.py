@@ -20,6 +20,12 @@ class UserAdmin(BaseUserAdmin):
         ('Timestamps', {'fields': ('created_at', 'updated_at', 'last_login')}),
     )
 
+    def get_readonly_fields(self, request, obj=None):
+        readonly = super().get_readonly_fields(request, obj)
+        if request.user.is_superuser:
+            return readonly
+        return (*readonly, 'is_superuser', 'is_staff', 'role')
+
     add_fieldsets = (
         (None, {
             'classes': ('wide',),
