@@ -567,9 +567,15 @@ class DonationWebhookGatewayTest(APITestCase):
             provider='wave',
             phone='+220877000000',
             payment_reference='SD-TEST123',
+            provider_reference='sec_abc',
             gateway='modempay',
             status=Donation.Status.PENDING,
         )
+        patcher = patch('services.modempay_service.retrieve_payment_intent', return_value={
+            'status': 'successful', 'id': 'ch_abc', 'amount': 200, 'currency': 'GMD',
+        })
+        self.mock_retrieve_intent = patcher.start()
+        self.addCleanup(patcher.stop)
         self.url = reverse('gateway-webhook', kwargs={'gateway_code': 'modempay'})
 
     @patch('services.modempay_service.find_transaction_by_donation_reference')
@@ -581,7 +587,7 @@ class DonationWebhookGatewayTest(APITestCase):
         # not the raw webhook payload's 'id' (see modempay_service.find_transaction_by_donation_reference).
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_abc', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-TEST123'}},
+            'payload': {'id': 'ch_abc', 'metadata': {'donation_reference': 'SD-TEST123'}},
         }
         mock_find_txn.return_value = {'id': 'txn_real_abc', 'metadata': {'donation_reference': 'SD-TEST123'}}
         response = self.client.post(self.url, {'any': 'payload'}, format='json')
@@ -602,7 +608,7 @@ class DonationWebhookGatewayTest(APITestCase):
         # blocking the donor's confirmation on a refund-only lookup.
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_abc', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-TEST123'}},
+            'payload': {'id': 'ch_abc', 'metadata': {'donation_reference': 'SD-TEST123'}},
         }
         mock_find_txn.return_value = None
         response = self.client.post(self.url, {'any': 'payload'}, format='json')
@@ -1064,9 +1070,15 @@ class WebhookIdempotencyTest(APITestCase):
             provider='wave',
             phone='+220877000000',
             payment_reference='SD-DEDUPE1',
+            provider_reference='sec_abc',
             gateway='modempay',
             status=Donation.Status.PENDING,
         )
+        patcher = patch('services.modempay_service.retrieve_payment_intent', return_value={
+            'status': 'successful', 'id': 'ch_abc', 'amount': 200, 'currency': 'GMD',
+        })
+        self.mock_retrieve_intent = patcher.start()
+        self.addCleanup(patcher.stop)
         self.url = reverse('gateway-webhook', kwargs={'gateway_code': 'modempay'})
 
     @patch('services.modempay_service.find_transaction_by_donation_reference')
@@ -1074,7 +1086,7 @@ class WebhookIdempotencyTest(APITestCase):
     def test_modempay_charge_succeeded_redelivery_confirms_donation_once(self, mock_verify, mock_find_txn):
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_dupe', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
+            'payload': {'id': 'ch_dupe', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
         }
         mock_find_txn.return_value = None
 
@@ -1127,7 +1139,7 @@ class WebhookIdempotencyTest(APITestCase):
     def test_failed_delivery_is_retried_on_next_redelivery(self, mock_verify, mock_find_txn):
         mock_verify.return_value = {
             'event': 'charge.succeeded',
-            'payload': {'id': 'ch_retry', 'amount': 200, 'currency': 'GMD', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
+            'payload': {'id': 'ch_retry', 'metadata': {'donation_reference': 'SD-DEDUPE1'}},
         }
         # First delivery: confirm_donation_by_reference blows up mid-dispatch
         # -- WebhookEvent should land as FAILED, not PROCESSED, so a real

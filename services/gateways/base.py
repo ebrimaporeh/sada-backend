@@ -117,6 +117,11 @@ class PaymentGateway(ABC):
         """Verify an incoming webhook's signature and return a normalized
         GatewayEvent, or None if the signature/payload is invalid."""
 
+    # True when a webhook's own amount must not be trusted and the paid
+    # amount has to be fetched from the gateway before crediting (ModemPay:
+    # its webhook payload is not known to carry the amount at all).
+    verify_paid_by_fetch = False
+
     def extract_paid(self, payload) -> tuple:
         """(paid_amount, paid_currency) from a gateway intent/session/webhook
         object, in the gateway's own units; (None, '') if not present."""

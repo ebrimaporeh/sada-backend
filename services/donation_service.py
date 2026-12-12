@@ -418,6 +418,29 @@ def confirm_donation_by_reference(reference, provider_reference='', paid_amount=
     from apps.donations.models import Donation
     from services.gateways.registry import get_gateway
     from apps.ledger.models import Transaction as LedgerTransaction
+
+    if paid_amount is None:
+        # No trusted amount supplied (a ModemPay webhook): fetch it from the
+        # gateway before taking the row lock -- no network call under it.
+        # The fetch result decides; the webhook's own payload never does.
+        preview = Donation.objects.filter(payment_reference=reference).first()
+        if preview is None or preview.needs_review or preview.status not in (
+            Donation.Status.PENDING, Donation.Status.FAILED,
+        ):
+            return None
+        gateway = get_gateway(preview.gateway)
+        if gateway.verify_paid_by_fetch:
+            intent = gateway.retrieve_payment_intent(preview.provider_reference) if preview.provider_reference else None
+            if not intent or gateway.intent_status(intent) != 'successful':
+                # Can't confirm right now (fetch failed, or the gateway does
+                # not report it successful): leave it for the sweep, don't flag.
+                logger.warning(
+                    'Donation %s: could not verify the payment with %s yet; left %s for the sweep.',
+                    reference, preview.gateway, preview.status,
+                )
+                return preview
+            paid_amount, paid_currency = gateway.extract_paid(intent)
+
     with transaction.atomic():
         donation = Donation.objects.select_for_update().filter(payment_reference=reference).first()
         if donation is None or donation.needs_review:

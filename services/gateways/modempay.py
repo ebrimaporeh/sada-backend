@@ -14,6 +14,7 @@ class ModemPayGateway(PaymentGateway):
     code = 'modempay'
     supports_payouts = True
     signature_header = 'x-modem-signature'
+    verify_paid_by_fetch = True
 
     def extract_paid(self, payload):
         data = payload or {}
@@ -154,8 +155,6 @@ def _normalize_event(event) -> GatewayEvent:
             provider_reference=provider_ref,
             event_id=event_id,
             raw=event,
-            paid_amount=data.get('amount'),
-            paid_currency=data.get('currency') or '',
         )
     if event_type in ('charge.failed', 'charge.cancelled'):
         return GatewayEvent(
