@@ -23,7 +23,5 @@ urlpatterns = [
     path('verify-email/', views.VerifyEmailView.as_view(), name='auth-verify-email'),
     path('resend-verification/', views.ResendVerificationEmailView.as_view(), name='auth-resend-verification'),
     path('google/', views.GoogleOAuthView.as_view(), name='auth-google'),
-    # TEMPORARY (SEC-11): remove with ProxyDebugView once NUM_PROXIES is confirmed.
-    path('debug/client-ip/', views.ProxyDebugView.as_view(), name='auth-debug-client-ip'),
     path('google/link/', views.GoogleLinkView.as_view(), name='auth-google-link'),
 ]

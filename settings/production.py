@@ -76,14 +76,18 @@ CACHES = {
     },
 }
 
-# ─── Client IP / proxies (SEC-11) ────────────────────────────────────────────
+# ─── Client IP (SEC-11) ──────────────────────────────────────────────────────
 
-# Railway's edge is one hop: it appends the connecting client's address to
-# X-Forwarded-For, so the last entry is the only one a client cannot forge.
-# DRF's throttles and services.consent_service.get_client_ip both read this.
-# CONFIRM the hop count with the temporary staff-only
-# GET /api/v1/auth/debug/client-ip/ endpoint before hardcoding it.
-REST_FRAMEWORK = {**REST_FRAMEWORK, 'NUM_PROXIES': config('NUM_PROXIES', default=1, cast=int)}
+# Cloudflare sits in front of the API. Without the shared secret the app cannot
+# tell a real client IP from a forged one and would key every throttle on the
+# proxy's address, so refuse to boot rather than run that way. Generate with:
+#   python -c "import secrets; print(secrets.token_urlsafe(48))"
+if len(CLOUDFLARE_ORIGIN_SECRET.strip()) < 32:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured(
+        'CLOUDFLARE_ORIGIN_SECRET must be set in production (at least 32 characters); it must equal the '
+        'X-Origin-Verify value injected by the Cloudflare Transform Rule.'
+    )
 
 # ─── Logging ─────────────────────────────────────────────────────────────────
 

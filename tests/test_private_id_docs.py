@@ -176,6 +176,7 @@ class ProductionRequiresPrivateBucketTest(TestCase):
         'CORS_ALLOWED_ORIGINS': 'https://example.com',
         'DATABASE_URL': 'sqlite:///tmp-prod-check.sqlite3',
         'REDIS_URL': 'redis://localhost:6379/0',  # production refuses to boot without it
+        'CLOUDFLARE_ORIGIN_SECRET': 'p' * 40,  # production refuses to boot without it
         'DEBUG': 'False',
     }
 

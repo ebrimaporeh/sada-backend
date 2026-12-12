@@ -7,7 +7,6 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from drf_spectacular.utils import extend_schema
 
-from permissions.base import IsAdminUser
 from services import auth_service, consent_service
 import services.audit_service as audit_service
 from apps.audit.models import AuditLog
@@ -247,32 +246,3 @@ class GoogleLinkView(APIView):
             'data': {'user': UserSerializer(user, context={'request': request}).data},
         })
 
-
-# ─── TEMPORARY (SEC-11 Stage 0) - delete once the proxy hop count is confirmed ──
-@extend_schema(tags=['Authentication'], exclude=True)
-class ProxyDebugView(APIView):
-    """Staff-only: shows what the app sees of the request's network path, so
-    the number of trusted proxy hops in front of it (NUM_PROXIES) can be read
-    off production instead of guessed. Call it through the public API host
-    and compare REMOTE_ADDR / X-Forwarded-For with your own public IP.
-    Remove this view, its URL and its test in the same branch once confirmed."""
-    permission_classes = [IsAdminUser]
-
-    def get(self, request):
-        from rest_framework.settings import api_settings
-        from utils.client_ip import get_client_ip
-        # Values only for proxy/CDN-ish headers; never anything credential-like.
-        needles = ('forwarded', 'real-ip', 'cf-', 'true-client', 'x-envoy', 'via')
-        blocked = ('authorization', 'cookie', 'token', 'secret', 'key')
-        proxy_headers = {
-            name: value for name, value in request.headers.items()
-            if any(n in name.lower() for n in needles)
-            and not any(b in name.lower() for b in blocked)
-        }
-        return Response({
-            'REMOTE_ADDR': request.META.get('REMOTE_ADDR'),
-            'X-Forwarded-For': request.META.get('HTTP_X_FORWARDED_FOR'),
-            'NUM_PROXIES': api_settings.NUM_PROXIES,
-            'resolved_client_ip': get_client_ip(request),
-            'proxy_headers': proxy_headers,
-        })
