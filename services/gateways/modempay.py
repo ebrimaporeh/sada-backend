@@ -6,8 +6,58 @@ refactor of *how callers reach* modempay_service, not a rewrite of what
 it does. ModemPay's own behavior (DEMO_MODE short-circuits, GMD
 whole-integer amounts, the +220 phone stripping, ...) is unchanged.
 """
+import hmac
+import hashlib
+import json
+import logging
+
+from django.conf import settings
+
 from services import modempay_service
 from .base import PaymentGateway, GatewayIntent, GatewayEvent, GatewayEventType
+logger = logging.getLogger(__name__)
+
+
+def log_webhook_signature_diagnostic(raw_body, signature, content_type=''):
+    """TEMPORARY (remove once the ModemPay webhook signature mismatch is
+    understood). For MODEMPAY_WEBHOOK_SECRET only, logs True/False for
+    whether the received signature equals HMAC-SHA512 over the raw body and
+    over several re-serializations of the parsed body, plus content-type and
+    a few facts about the body. Never logs the secret, any digest, or any
+    body content."""
+    try:
+        raw = raw_body if isinstance(raw_body, bytes) else str(raw_body).encode('utf-8')
+        received = signature or ''
+        secret = settings.MODEMPAY_WEBHOOK_SECRET
+
+        def matches(data):
+            if not secret:
+                return 'secret-unset'
+            digest = hmac.new(secret.encode('utf-8'), data, hashlib.sha512).hexdigest()
+            return hmac.compare_digest(digest, received)
+
+        variants = {'raw_body': matches(raw)}
+        try:
+            parsed = json.loads(raw.decode('utf-8'))
+        except Exception:
+            variants['parsed'] = False
+        else:
+            compact = {'separators': (',', ':')}
+            variants['compact_ensure_ascii_false'] = matches(json.dumps(parsed, ensure_ascii=False, **compact).encode('utf-8'))
+            variants['compact_ensure_ascii_true'] = matches(json.dumps(parsed, ensure_ascii=True, **compact).encode('utf-8'))
+            variants['compact_sorted_ensure_ascii_true'] = matches(
+                json.dumps(parsed, ensure_ascii=True, sort_keys=True, **compact).encode('utf-8'))
+            variants['compact_sorted_ensure_ascii_false'] = matches(
+                json.dumps(parsed, ensure_ascii=False, sort_keys=True, **compact).encode('utf-8'))
+        logger.warning(
+            'TEMPORARY modempay webhook diagnostic: content_type=%r signature_len=%d body_len=%d '
+            'non_ascii=%s escaped_slash=%s unicode_escape=%s variants=%s',
+            content_type, len(received), len(raw), any(b > 127 for b in raw),
+            b'\\/' in raw, b'\\u' in raw, variants,
+        )
+    except Exception:  # a diagnostic must never break webhook handling
+        logger.exception('TEMPORARY modempay webhook diagnostic failed')
+
 
 class ModemPayGateway(PaymentGateway):
     code = 'modempay'
