@@ -224,11 +224,6 @@ class GatewayWebhookView(APIView):
         # The raw body, not the DRF-parsed request.data - signature
         # verification (Stripe's especially) is computed over the exact
         # bytes sent, which a re-serialized dict isn't guaranteed to match.
-        if gateway_code == 'modempay':  # TEMPORARY diagnostic
-            from services.gateways.modempay import log_webhook_signature_diagnostic
-            log_webhook_signature_diagnostic(
-                request.body, request.headers.get('x-modem-signature', ''), request.headers.get('content-type', ''),
-            )
         result = payment_service.handle_webhook(gateway_code, request.body, request.headers)
         if result:
             return payment_service.success_response({}, message='Webhook processed.')
