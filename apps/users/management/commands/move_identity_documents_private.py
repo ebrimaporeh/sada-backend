@@ -23,7 +23,7 @@ from django.core.files.storage import default_storage
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.users.models import IdentityVerification, OrganizationVerification
-from utils.storage import get_verification_storage
+from utils.storage import VerificationDocumentStorage, get_verification_storage
 
 
 # (model, file fields) whose objects belong in the private bucket.
@@ -39,7 +39,10 @@ def get_source_storage():
 
 
 def get_private_storage():
-    return get_verification_storage()
+    """The private bucket, or None when it isn't configured (the callable
+    falls back to default storage, which is not a valid move target)."""
+    storage = get_verification_storage()
+    return storage if isinstance(storage, VerificationDocumentStorage) else None
 
 
 def _read(storage, name):

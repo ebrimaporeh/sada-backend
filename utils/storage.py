@@ -7,6 +7,7 @@ be served from a public, permanently-accessible URL -- see
 VerificationDocumentStorage below.
 """
 from django.conf import settings
+from django.core.files.storage import default_storage
 from storages.backends.s3 import S3Storage
 
 
@@ -54,11 +55,21 @@ class VerificationDocumentStorage(S3Storage):
 
 
 def get_verification_storage():
-    """Storage for OrganizationVerification's document fields, or None
-    (Django's configured default -- local disk in dev/test) when the
-    private bucket isn't configured at all -- mirrors settings/base.py's
+    """Storage for the verification document fields (ID photos, organization
+    registration document and photo).
+
+    Passed to the model fields as `storage=get_verification_storage` (the
+    callable itself, not its result), so Django serializes the migration
+    state as a reference to this function. That keeps migrations identical
+    whichever environment generates them, instead of baking in a storage
+    instance that differs between dev/test (no private bucket) and
+    production (private bucket).
+
+    Returns Django's configured default storage (local disk in dev/test)
+    when the private bucket isn't configured -- mirrors settings/base.py's
     fallback for the public `media` bucket when SUPABASE_STORAGE_BUCKET
-    isn't set (e.g. running tests, or before a Supabase project exists)."""
+    isn't set. Production refuses to boot without the bucket
+    (settings/production.py), so this fallback never applies there."""
     if not settings.SUPABASE_VERIFICATION_BUCKET:
-        return None
+        return default_storage
     return VerificationDocumentStorage()

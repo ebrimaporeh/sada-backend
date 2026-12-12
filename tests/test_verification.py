@@ -2,6 +2,7 @@ from unittest.mock import patch
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
 from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
@@ -260,13 +261,45 @@ class ApproveOrganizationVerificationTest(APITestCase):
         org.refresh_from_db()
         self.assertFalse(org.is_verified)
 
+class VerificationStorageMigrationStateTest(APITestCase):
+    """The four verification file fields must serialize into migrations the
+    same way whether or not the private bucket is configured. Passing a
+    storage *instance* baked the environment into the migration state, so
+    `makemigrations --check` failed under production settings (bucket set)
+    while passing under testing (no bucket)."""
+
+    def test_fields_reference_the_callable_not_an_instance(self):
+        from apps.users.models import IdentityVerification, OrganizationVerification
+        from utils.storage import get_verification_storage
+        for model, name in [
+            (IdentityVerification, 'id_photo_front'),
+            (IdentityVerification, 'id_photo_back'),
+            (OrganizationVerification, 'registration_document'),
+            (OrganizationVerification, 'organization_photo'),
+        ]:
+            _, _, _, kwargs = model._meta.get_field(name).deconstruct()
+            self.assertIs(kwargs['storage'], get_verification_storage, f'{model.__name__}.{name}')
+
+    def test_no_pending_migrations_with_or_without_the_private_bucket(self):
+        import os
+        import subprocess
+        import sys
+
+        for bucket in ('', 'verification-documents'):
+            env = {**os.environ, 'DJANGO_SETTINGS_MODULE': 'settings.testing', 'SUPABASE_VERIFICATION_BUCKET': bucket}
+            result = subprocess.run(
+                [sys.executable, 'manage.py', 'makemigrations', '--check', '--dry-run'],
+                capture_output=True, text=True, env=env, cwd=os.getcwd(),
+            )
+            self.assertEqual(result.returncode, 0, f'bucket={bucket!r}: {result.stdout}{result.stderr}')
+
 
 class VerificationDocumentStorageTest(APITestCase):
     """Organization verification documents must use the private
     `verification-documents` bucket, never the public `media` bucket, and
     must never resolve to a permanent/public URL. See utils/storage.py.
 
-    apps/users/models.py resolves `storage=get_verification_storage()` once,
+    apps/users/models.py resolves `storage=get_verification_storage` (a callable) once,
     at import time (Django app-loading, i.e. process boot) -- same timing
     as settings/base.py's own DEFAULT_FILE_STORAGE fallback for the public
     bucket. That means a field's already-resolved `.storage` can't be
@@ -293,7 +326,7 @@ class VerificationDocumentStorageTest(APITestCase):
     def test_get_verification_storage_falls_back_to_default_when_unconfigured(self):
         with override_settings(SUPABASE_VERIFICATION_BUCKET=''):
             from utils.storage import get_verification_storage
-            self.assertIsNone(get_verification_storage())
+            self.assertIs(get_verification_storage(), default_storage)
 
     def test_get_verification_storage_returns_the_private_backend_when_configured(self):
         with override_settings(SUPABASE_VERIFICATION_BUCKET='verification-documents'):
