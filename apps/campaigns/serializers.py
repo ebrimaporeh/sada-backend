@@ -72,6 +72,8 @@ class CampaignUpdateSerializer(serializers.ModelSerializer):
         fields = ['id', 'title', 'content', 'posted_by_name', 'images', 'created_at']
 
     def get_posted_by_name(self, obj):
+        if obj.campaign.is_anonymous:
+            return 'Campaign Owner'
         if obj.posted_by:
             return obj.posted_by.full_name
         return 'Campaign Owner'

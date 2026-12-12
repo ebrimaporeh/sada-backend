@@ -771,3 +771,53 @@ class CampaignLifecycleSweepTest(APITestCase):
 
         campaign.refresh_from_db()
         self.assertEqual(campaign.status, Campaign.Status.COMPLETED)
+
+
+class AdminActionPermissionTest(APITestCase):
+    """admin_action() enforces its own permission check (SEC-17 follow-up)."""
+
+    def setUp(self):
+        self.campaign = make_campaign(status=Campaign.Status.PENDING)
+
+    def test_regular_user_is_denied_and_nothing_changes(self):
+        from django.core.exceptions import PermissionDenied
+        user = User.objects.create_user(email='plain@example.com', password='pass')
+        with self.assertRaises(PermissionDenied):
+            campaign_service.admin_action(self.campaign.id, 'approve', '', user)
+        self.campaign.refresh_from_db()
+        self.assertEqual(self.campaign.status, Campaign.Status.PENDING)
+
+    def test_staff_without_the_resource_is_denied(self):
+        from django.core.exceptions import PermissionDenied
+        user = User.objects.create_user(email='fin@example.com', password='pass', role='finance_officer')
+        with self.assertRaises(PermissionDenied):
+            campaign_service.admin_action(self.campaign.id, 'approve', '', user)
+
+    def test_moderator_and_is_staff_are_allowed(self):
+        mod = User.objects.create_user(email='mod2@example.com', password='pass', role='moderator')
+        result = campaign_service.admin_action(self.campaign.id, 'approve', '', mod)
+        self.assertEqual(result.status, Campaign.Status.ACTIVE)
+        staff = User.objects.create_user(email='st@example.com', password='pass', is_staff=True)
+        campaign_service.admin_action(self.campaign.id, 'suspend', 'Spam', staff)
+
+
+class AnonymousUpdateAuthorTest(APITestCase):
+    """SEC-25: an anonymous campaign's updates must not name the owner."""
+
+    def _name(self, anonymous):
+        from apps.campaigns.models import CampaignUpdate
+        from apps.campaigns.serializers import CampaignUpdateSerializer
+        campaign = make_campaign(status=Campaign.Status.ACTIVE)
+        campaign.is_anonymous = anonymous
+        campaign.save(update_fields=['is_anonymous'])
+        update = CampaignUpdate.objects.create(campaign=campaign, posted_by=campaign.owner, title='t', content='c')
+        return CampaignUpdateSerializer(update).data['posted_by_name'], campaign.owner.full_name
+
+    def test_anonymous_campaign_masks_the_name(self):
+        shown, real = self._name(True)
+        self.assertEqual(shown, 'Campaign Owner')
+        self.assertNotEqual(shown, real)
+
+    def test_named_campaign_still_shows_the_name(self):
+        shown, real = self._name(False)
+        self.assertEqual(shown, real)
