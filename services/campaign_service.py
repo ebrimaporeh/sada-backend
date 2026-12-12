@@ -304,6 +304,11 @@ def launch_campaign(user, slug):
 def delete_campaign(campaign):
     if campaign.status not in (campaign.Status.DRAFT, campaign.Status.REJECTED):
         raise ValueError('Only draft or rejected campaigns can be deleted.')
+    # SEC-39: never delete a campaign that has money history. `campaign.delete()`
+    # would cascade away its donations and payouts (and, via them, the audit
+    # trail the ledger points at).
+    if campaign.donations.exists() or campaign.payouts.exists():
+        raise DRFValidationError('This campaign has donations or payouts and cannot be deleted.')
     campaign.delete()
 
 

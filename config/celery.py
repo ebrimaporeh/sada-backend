@@ -24,6 +24,10 @@ app.conf.beat_schedule = {
         'task': 'apps.payments.tasks.sweep_processing_payouts_task',
         'schedule': crontab(minute='*/5'),
     },
+    'sweep-stuck-webhook-events': {
+        'task': 'apps.payments.tasks.sweep_stuck_webhook_events_task',
+        'schedule': crontab(minute='*/5'),
+    },
     # Campaign lifecycle: closes out fully-funded campaigns and expires ones
     # past their deadline (see apps/campaigns/tasks.py) - hourly rather than
     # every 5 minutes since deadline is day-granularity, not gateway-webhook

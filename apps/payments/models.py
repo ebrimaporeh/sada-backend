@@ -60,7 +60,7 @@ class Payout(BaseModel):
 
     campaign = models.ForeignKey(
         'campaigns.Campaign',
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name='payouts',
     )
     requested_by = models.ForeignKey(

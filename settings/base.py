@@ -438,3 +438,11 @@ PAYMENT_GATEWAYS = {
         'webhook_secret': STRIPE_WEBHOOK_SECRET,
     },
 }
+
+# SEC-29: optional allowlist of hosts an embed's return_url may point at
+# (subdomains included). Empty = any http(s) host.
+RETURN_URL_ALLOWED_HOSTS = config('RETURN_URL_ALLOWED_HOSTS', default='', cast=Csv())
+
+# SEC-32: serve /api/schema, /api/docs and /api/redoc. On by default; the
+# production settings module turns it off unless the env var says otherwise.
+API_DOCS_ENABLED = config('API_DOCS_ENABLED', default=True, cast=bool)

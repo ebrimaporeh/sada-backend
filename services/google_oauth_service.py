@@ -117,9 +117,12 @@ def get_or_create_google_user(google_data: dict) -> tuple[User, bool]:
 
     from django.db import transaction
     with transaction.atomic():
+        # SEC-28: match case-insensitively so Google's casing can't create a
+        # second account beside an existing one.
         user, created = User.objects.get_or_create(
-            email=email,
+            email__iexact=email,
             defaults={
+                'email': email,
                 'first_name': name_parts[0] if name_parts else '',
                 'last_name': ' '.join(name_parts[1:]),
                 'email_verified': True,  # Google verifies emails
@@ -130,6 +133,10 @@ def get_or_create_google_user(google_data: dict) -> tuple[User, bool]:
                 'account_type': User.AccountType.INDIVIDUAL,
             }
         )
+
+        if not created and not user.is_active:
+            # SEC-28: a deactivated account must not get back in via Google.
+            raise ValidationError('This account has been deactivated.')
 
         if created:
             # Otherwise this is left as '', which has_usable_password() treats

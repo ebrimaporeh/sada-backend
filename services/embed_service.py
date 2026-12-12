@@ -65,3 +65,24 @@ def set_embed_active(user, embed: Embed, is_active: bool) -> Embed:
     embed.is_active = is_active
     embed.save()
     return embed
+
+
+def is_allowed_return_url(url: str) -> bool:
+    """SEC-29: an embed's return_url is where donors get sent after paying, so
+    it is an open redirect if left unchecked. Allow only http(s) URLs with a
+    host and no embedded credentials; if RETURN_URL_ALLOWED_HOSTS is set, the
+    host must also be one of those hosts or a subdomain of one."""
+    from urllib.parse import urlparse
+    from django.conf import settings
+
+    try:
+        parsed = urlparse(url or '')
+        host = (parsed.hostname or '').lower()
+    except ValueError:
+        return False
+    if parsed.scheme not in ('http', 'https') or not host:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    allowed = [h.lower().lstrip('.') for h in getattr(settings, 'RETURN_URL_ALLOWED_HOSTS', [])]
+    return not allowed or any(host == h or host.endswith('.' + h) for h in allowed)
