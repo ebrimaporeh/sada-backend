@@ -447,22 +447,7 @@ class AdminCampaignActionView(APIView):
         reason = request.data.get('reason', '')
         notes = request.data.get('notes', '')
         campaign = campaign_service.admin_action(pk, action, reason, request.user, notes=notes)
-        audit_action = {
-            'approve': AuditLog.Action.CAMPAIGN_PUBLISHED,
-            'reject': AuditLog.Action.CAMPAIGN_REJECTED,
-            'suspend': AuditLog.Action.CAMPAIGN_UNPUBLISHED,
-            'unsuspend': AuditLog.Action.CAMPAIGN_UNSUSPENDED,
-            'hold_payouts': AuditLog.Action.CAMPAIGN_PAYOUT_HOLD_SET,
-            'release_payouts': AuditLog.Action.CAMPAIGN_PAYOUT_HOLD_CLEARED,
-        }.get(action)
-        if audit_action:
-            verb = AuditLog.VERBS[audit_action]
-            metadata = {k: v for k, v in {'reason': reason, 'notes': notes}.items() if v}
-            audit_service.log(
-                request.user, audit_action, campaign,
-                f'{request.user.full_name} {verb} campaign "{campaign.title}"',
-                metadata=metadata or None,
-            )
+        campaign_service.audit_admin_action(request.user, campaign, action, reason, notes)
         serializer = AdminCampaignSerializer(campaign, context={'request': request})
         return campaign_service.success_response({'campaign': serializer.data})
 

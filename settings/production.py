@@ -9,6 +9,11 @@ if config('DEBUG', default=False, cast=bool):
 DEBUG = False
 THROTTLE_BYPASS = False
 
+# SEC-13: never serve the admin at the guessable /admin/. Set ADMIN_URL_PATH to
+# an unguessable path to enable it; unset (or 'admin') leaves it switched off.
+if ADMIN_URL_PATH.strip('/') == 'admin':
+    ADMIN_URL_PATH = ''
+
 # ─── Private ID-document storage ─────────────────────────────────────────────
 
 # Government ID photos must live in the private bucket (presigned, short-lived

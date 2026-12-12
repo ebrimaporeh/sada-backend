@@ -35,7 +35,9 @@ class CampaignAdmin(admin.ModelAdmin):
     list_filter = ('status', 'region', 'category', 'is_urgent', 'is_featured', 'is_anonymous')
     search_fields = ('title', 'slug', 'owner__email', 'beneficiary')
     ordering = ('-created_at',)
-    readonly_fields = ('id', 'slug', 'progress_percent', 'raised', 'donors_count', 'views_count', 'approved_at', 'completed_at', 'created_at', 'updated_at')
+    # SEC-13: money and status are read-only; status moves only via the actions
+    # below, which go through campaign_service (row lock + audit row).
+    readonly_fields = ('id', 'slug', 'status', 'goal', 'currency', 'progress_percent', 'raised', 'donors_count', 'views_count', 'approved_at', 'completed_at', 'created_at', 'updated_at')
     inlines = [CampaignImageInline, CampaignUpdateInline]
     date_hierarchy = 'created_at'
 
@@ -52,15 +54,33 @@ class CampaignAdmin(admin.ModelAdmin):
 
     actions = ['approve_campaigns', 'suspend_campaigns']
 
+    def has_delete_permission(self, request, obj=None):
+        # Deleting cascades to the campaign's donations and payouts (SEC-39).
+        return False
+
+    def _run_action(self, request, queryset, action, allowed_from):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        import services.campaign_service as campaign_service
+
+        done = 0
+        for pk in queryset.filter(status__in=allowed_from).values_list('pk', flat=True):
+            try:
+                campaign = campaign_service.admin_action(pk, action, '', request.user)
+            except (DRFValidationError, DjangoValidationError, ValueError) as exc:
+                self.message_user(request, f'Campaign {pk}: {exc}', level='error')
+                continue
+            campaign_service.audit_admin_action(request.user, campaign, action)
+            done += 1
+        return done
+
     def approve_campaigns(self, request, queryset):
-        from django.utils import timezone
-        updated = queryset.filter(status__in=['pending', 'draft']).update(
-            status='active', approved_at=timezone.now()
-        )
-        self.message_user(request, f'{updated} campaign(s) approved.')
+        done = self._run_action(request, queryset, 'approve', ['pending', 'draft'])
+        self.message_user(request, f'{done} campaign(s) approved.')
     approve_campaigns.short_description = 'Approve selected campaigns'
 
     def suspend_campaigns(self, request, queryset):
-        updated = queryset.exclude(status='suspended').update(status='suspended')
-        self.message_user(request, f'{updated} campaign(s) suspended.')
+        from apps.campaigns.models import Campaign
+        done = self._run_action(request, queryset, 'suspend', [s for s in Campaign.Status.values if s != 'suspended'])
+        self.message_user(request, f'{done} campaign(s) suspended.')
     suspend_campaigns.short_description = 'Suspend selected campaigns'

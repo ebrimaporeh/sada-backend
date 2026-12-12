@@ -8,7 +8,6 @@ class DonationAdmin(admin.ModelAdmin):
     list_filter = ('status', 'needs_review', 'provider', 'is_anonymous')
     search_fields = ('payment_reference', 'donor__email', 'campaign__title', 'organization__organization_name', 'phone')
     ordering = ('-created_at',)
-    readonly_fields = ('id', 'net_amount', 'donor_display', 'paid_at', 'created_at', 'updated_at')
     date_hierarchy = 'created_at'
 
     fieldsets = (
@@ -19,6 +18,18 @@ class DonationAdmin(admin.ModelAdmin):
         ('Message', {'fields': ('message',)}),
         ('Timestamps', {'fields': ('paid_at', 'created_at', 'updated_at')}),
     )
+
+    def get_readonly_fields(self, request, obj=None):
+        # SEC-13: a saved edit here never touches Campaign.raised or the ledger,
+        # so every field is read-only. Refunds / manual adjustments go through
+        # donation_service (admin API), which keeps totals, ledger and audit.
+        return [f.name for f in self.model._meta.fields] + ['net_amount', 'donor_display']
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def destination_display(self, obj):
         return obj.destination_title
