@@ -203,9 +203,9 @@ def request_disbursement(reference, net_amount, phone, provider, beneficiary_nam
     with a real ModemPay `status` (pending/completed/...) when the transfer
     was accepted. A timeout, connection error or 5xx is an UNKNOWN outcome -
     the transfer may exist at ModemPay - and returns `{'id': '', 'status':
-    'unknown'}`; the payout stays PROCESSING and the sweep resolves it by
-    re-sending with the same idempotency key (see
-    payment_service.reconcile_payout_by_reference). Caller decides COMPLETED vs PROCESSING
+    'unknown'}`; the payout stays PROCESSING with the balance reserved, and an
+    admin resolves it from the ModemPay dashboard (a transfer webhook also
+    resolves it; see payment_service.reconcile_payout_by_reference). Caller decides COMPLETED vs PROCESSING
     from `result['status']` - transfers are asynchronous and confirmed for
     real via the `transfer.succeeded` webhook, this call only starts them.
 

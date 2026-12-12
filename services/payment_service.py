@@ -359,7 +359,7 @@ def request_payout(user, validated_data):
         # Timeout / connection error / 5xx: the transfer may exist at
         # ModemPay. Don't mark it FAILED (that would free the balance for a
         # second payout while the first might still land); keep it
-        # PROCESSING and let the sweep resolve it.
+        # PROCESSING; an admin resolves it (see reconcile_payout_by_reference).
         payout.status = Payout.Status.PROCESSING
         payout.notes = payout.notes or 'Awaiting confirmation from the payment provider.'
         logger.error('Payout %s: gateway outcome unknown; left PROCESSING for the sweep.', reference)
@@ -541,40 +541,6 @@ def _mark_payout_failed(payout):
     return payout
 
 
-# ModemPay keeps idempotency keys for a limited time (assumed 24h); past that,
-# re-sending could create a second transfer, so an unresolved payout that old
-# is left for a human instead.
-UNKNOWN_PAYOUT_RESEND_WINDOW = timedelta(hours=24)
-
-
-def _resolve_unknown_payout(payout, gateway):
-    """A PROCESSING payout with no provider_reference is one whose
-    disbursement outcome we never learned (timeout/5xx). ModemPay has no
-    lookup-by-reference, but the transfer was sent with Idempotency-Key =
-    payout.reference, so sending it again returns the original transfer if it
-    exists (or creates it if it never reached ModemPay). Records the transfer
-    id; the normal status check then runs."""
-    if timezone.now() - payout.created_at > UNKNOWN_PAYOUT_RESEND_WINDOW:
-        logger.error(
-            'Payout %s has been PROCESSING with an unknown gateway outcome for over 24h; '
-            'not re-sending. Needs a manual check at ModemPay.', payout.reference,
-        )
-        return payout
-    try:
-        result = gateway.request_disbursement(
-            reference=payout.reference, net_amount=payout.net_amount, phone=payout.phone,
-            method=payout.provider, beneficiary_name=payout.requested_by.full_name if payout.requested_by else '',
-        )
-    except DjangoValidationError:
-        return payout  # a definite 4xx rejection; leave it for a human rather than guess
-    if not result or result.get('status') == 'unknown' or not result.get('id'):
-        return payout
-    from apps.payments.models import Payout
-    Payout.objects.filter(pk=payout.pk, provider_reference='').update(provider_reference=result['id'])
-    payout.refresh_from_db()
-    return payout
-
-
 def reconcile_payout_by_reference(reference):
     """Check a payout's own gateway directly for its real transfer status and
     complete/fail it if needed.
@@ -597,11 +563,19 @@ def reconcile_payout_by_reference(reference):
     if payout.status != Payout.Status.PROCESSING:
         return payout
 
-    gateway = get_gateway('modempay')
     if not payout.provider_reference:
-        payout = _resolve_unknown_payout(payout, gateway)
-        if payout.status != Payout.Status.PROCESSING or not payout.provider_reference:
-            return payout
+        # Outcome unknown (timeout/5xx when the transfer was requested): the
+        # transfer may or may not exist at ModemPay, and there is no lookup by
+        # reference, so don't guess and don't re-send. The balance stays
+        # reserved; an admin checks the ModemPay dashboard. A transfer webhook
+        # still resolves it on its own (it carries the transfer id).
+        logger.error(
+            'Payout %s is PROCESSING with an unknown gateway outcome (no transfer id). '
+            'Check the ModemPay dashboard and resolve it manually.', payout.reference,
+        )
+        return payout
+
+    gateway = get_gateway('modempay')
     transfer = gateway.retrieve_transfer(payout.provider_reference)
     if not transfer:
         return payout

@@ -157,40 +157,22 @@ class UnknownOutcomeTest(PayoutFlowBase):
 
     @patch('services.modempay_service.retrieve_transfer')
     @patch('services.modempay_service.request_disbursement')
-    def test_sweep_resolves_an_unknown_payout_via_the_idempotent_resend(self, mock_send, mock_retrieve):
+    def test_sweep_never_resends_and_leaves_an_unknown_payout_processing(self, mock_send, mock_retrieve):
         payout = self.make_payout(Payout.Status.PROCESSING, provider_reference='')
-        Payout.objects.filter(pk=payout.pk).update(created_at=timezone.now() - timedelta(minutes=45))
-        mock_send.return_value = {'id': 'tr_found', 'status': 'pending'}
-        mock_retrieve.return_value = {'id': 'tr_found', 'status': 'completed'}
-
-        payment_service.sweep_processing_payouts(older_than_minutes=30)
-
-        payout.refresh_from_db()
-        self.assertEqual(payout.status, Payout.Status.COMPLETED)
-        self.assertEqual(payout.provider_reference, 'tr_found')
-        self.assertEqual(ledger_count(payout), 1)
-        self.assertEqual(mock_send.call_args.kwargs['reference'], payout.reference)  # same idempotency key
-
-    @patch('services.modempay_service.request_disbursement', return_value={'id': '', 'status': 'unknown'})
-    def test_sweep_leaves_it_processing_while_the_outcome_is_still_unknown(self, _mock):
-        payout = self.make_payout(Payout.Status.PROCESSING, provider_reference='')
-        Payout.objects.filter(pk=payout.pk).update(created_at=timezone.now() - timedelta(minutes=45))
-        payment_service.sweep_processing_payouts(older_than_minutes=30)
-        payout.refresh_from_db()
-        self.assertEqual(payout.status, Payout.Status.PROCESSING)
-
-    @patch('services.modempay_service.request_disbursement')
-    def test_unknown_payout_older_than_a_day_is_not_resent(self, mock_send):
-        payout = self.make_payout(Payout.Status.PROCESSING, provider_reference='')
-        Payout.objects.filter(pk=payout.pk).update(created_at=timezone.now() - timedelta(hours=30))
-        with self.assertLogs('services.payment_service', level='ERROR'):
-            payment_service.sweep_processing_payouts(older_than_minutes=30)
+        # Old or young, the sweep must not re-send or guess.
+        for age in (timedelta(minutes=45), timedelta(hours=30)):
+            Payout.objects.filter(pk=payout.pk).update(created_at=timezone.now() - age)
+            with self.assertLogs('services.payment_service', level='ERROR') as logs:
+                payment_service.sweep_processing_payouts(older_than_minutes=30)
+            self.assertIn(payout.reference, logs.output[0])
         mock_send.assert_not_called()
+        mock_retrieve.assert_not_called()
         payout.refresh_from_db()
         self.assertEqual(payout.status, Payout.Status.PROCESSING)
+        self.assertEqual(ledger_count(payout), 0)
 
     @patch('services.modempay_service.request_disbursement')
-    def test_webhook_success_resolves_an_unknown_payout_without_a_resend(self, mock_send):
+    def test_webhook_success_still_resolves_an_unknown_payout(self, mock_send):
         payout = self.make_payout(Payout.Status.PROCESSING, provider_reference='')
         payment_service._mark_payout_completed(payout, 'tr_from_webhook')
         payout.refresh_from_db()
