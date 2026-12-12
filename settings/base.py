@@ -314,6 +314,10 @@ CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 30
 CELERY_TASK_ALWAYS_EAGER = config('CELERY_TASK_ALWAYS_EAGER', default=False, cast=bool)
 
+# `manage.py test` forces locmem email and eager Celery whichever settings
+# module is active (see tests/runner.py).
+TEST_RUNNER = 'tests.runner.HermeticTestRunner'
+
 # ─── Allauth ─────────────────────────────────────────────────────────────────
 
 SITE_ID = 1
