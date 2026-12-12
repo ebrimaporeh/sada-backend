@@ -424,7 +424,9 @@ class AdminActionTest(APITestCase):
     def test_suspend_sends_the_dedicated_suspension_email(self):
         active = make_campaign(status=Campaign.Status.ACTIVE)
         mail.outbox = []
-        campaign_service.admin_action(active.id, 'suspend', 'Spam', self.admin, notes='See ticket #42')
+        # admin_action now dispatches the email on commit, which a TestCase never reaches.
+        with self.captureOnCommitCallbacks(execute=True):
+            campaign_service.admin_action(active.id, 'suspend', 'Spam', self.admin, notes='See ticket #42')
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn(active.owner.email, mail.outbox[0].to)
         self.assertIn('Suspended', mail.outbox[0].subject)

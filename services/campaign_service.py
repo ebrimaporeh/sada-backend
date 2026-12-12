@@ -612,11 +612,38 @@ def get_campaign_report_stats():
     }
 
 
+def audit_admin_action(admin_user, campaign, action, reason='', notes=''):
+    """The AuditLog row for a moderator action. Shared by the API view and the
+    Django admin actions so both leave the same trail."""
+    import services.audit_service as audit_service
+    from apps.audit.models import AuditLog
+
+    audit_action = {
+        'approve': AuditLog.Action.CAMPAIGN_PUBLISHED,
+        'reject': AuditLog.Action.CAMPAIGN_REJECTED,
+        'suspend': AuditLog.Action.CAMPAIGN_UNPUBLISHED,
+        'unsuspend': AuditLog.Action.CAMPAIGN_UNSUSPENDED,
+        'hold_payouts': AuditLog.Action.CAMPAIGN_PAYOUT_HOLD_SET,
+        'release_payouts': AuditLog.Action.CAMPAIGN_PAYOUT_HOLD_CLEARED,
+    }.get(action)
+    if not audit_action:
+        return
+    metadata = {k: v for k, v in {'reason': reason, 'notes': notes}.items() if v}
+    audit_service.log(
+        admin_user, audit_action, campaign,
+        f'{admin_user.full_name} {AuditLog.VERBS[audit_action]} campaign "{campaign.title}"',
+        metadata=metadata or None,
+    )
+
+
+@transaction.atomic
 def admin_action(campaign_id, action, reason, admin_user, notes=''):
     from apps.campaigns.models import Campaign
     from apps.notifications.models import Notification
 
-    campaign = get_object_or_404(Campaign, pk=campaign_id)
+    # Row lock: two moderators (or the API and Django admin) acting on the same
+    # campaign serialize here and the loser re-reads the committed status.
+    campaign = get_object_or_404(Campaign.objects.select_for_update(), pk=campaign_id)
 
     if action == 'approve':
         from sms.tasks import send_campaign_approved_sms_task
@@ -631,7 +658,7 @@ def admin_action(campaign_id, action, reason, admin_user, notes=''):
             message=f'Your campaign "{campaign.title}" has been approved and is now live.',
             link=f'/campaigns/{campaign.slug}',
         )
-        send_campaign_approved_sms_task.delay(str(campaign.id))
+        transaction.on_commit(lambda: send_campaign_approved_sms_task.delay(str(campaign.id)))
     elif action == 'reject':
         from sms.tasks import send_campaign_rejected_sms_task
         campaign.status = Campaign.Status.REJECTED
@@ -644,7 +671,7 @@ def admin_action(campaign_id, action, reason, admin_user, notes=''):
             message=f'Your campaign "{campaign.title}" was not approved. Reason: {reason}',
             link=f'/my-campaigns/{campaign.slug}',
         )
-        send_campaign_rejected_sms_task.delay(str(campaign.id), reason)
+        transaction.on_commit(lambda: send_campaign_rejected_sms_task.delay(str(campaign.id), reason))
     elif action == 'suspend':
         from emails.tasks import send_campaign_suspended_email_task
         from sms.tasks import send_campaign_suspended_sms_task
@@ -659,8 +686,8 @@ def admin_action(campaign_id, action, reason, admin_user, notes=''):
             message=f'Your campaign "{campaign.title}" has been suspended.' + (f' Reason: {reason}' if reason else ''),
             link=f'/my-campaigns/{campaign.slug}',
         )
-        send_campaign_suspended_email_task.delay(str(campaign.owner_id), str(campaign.id), reason, notes)
-        send_campaign_suspended_sms_task.delay(str(campaign.id), reason)
+        transaction.on_commit(lambda: send_campaign_suspended_email_task.delay(str(campaign.owner_id), str(campaign.id), reason, notes))
+        transaction.on_commit(lambda: send_campaign_suspended_sms_task.delay(str(campaign.id), reason))
     elif action == 'unsuspend':
         if campaign.status != Campaign.Status.SUSPENDED:
             raise DRFValidationError('Only suspended campaigns can be unsuspended.')

@@ -11,8 +11,6 @@ from drf_spectacular.views import (
 from apps.design_studio.poster_views import ShareLinkRedirectView
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
-
     # API v1
     path('api/v1/auth/', include('apps.authentication.urls')),
     path('api/v1/users/', include('apps.users.urls')),
@@ -47,6 +45,11 @@ urlpatterns = [
     # apps/design_studio/poster_views.py::ShareLinkRedirectView.
     path('q/<str:code>/', ShareLinkRedirectView.as_view(), name='design-studio-share-link'),
 ]
+
+# SEC-13: the admin lives at an env-chosen path, not the guessable /admin/.
+# Left unset in production there is no admin route at all.
+if settings.ADMIN_URL_PATH:
+    urlpatterns.append(path(settings.ADMIN_URL_PATH, admin.site.urls))
 
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
