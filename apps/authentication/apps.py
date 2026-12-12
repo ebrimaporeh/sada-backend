@@ -8,3 +8,4 @@ class AuthenticationConfig(AppConfig):
 
     def ready(self):
         import apps.authentication.signals  # noqa: F401
+        import apps.authentication.authentication  # noqa: F401  (registers the OpenAPI scheme)

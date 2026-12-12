@@ -48,7 +48,12 @@ CORS_ALLOWED_ORIGINS = config('CORS_ALLOWED_ORIGINS', cast=Csv())
 # cross-origin request (e.g. the Django admin behind a proxy, or allauth's
 # social-login callbacks) is rejected. Defaults to the same origins as CORS
 # since in practice that's the one domain that legitimately calls this API.
-CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default=','.join(CORS_ALLOWED_ORIGINS), cast=Csv())
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([
+    *config('CSRF_TRUSTED_ORIGINS', default=','.join(CORS_ALLOWED_ORIGINS), cast=Csv()),
+    # Always trusted: the production frontend, whose cookie-authenticated
+    # requests (AUTH_COOKIES_ENABLED) must pass Django's CSRF Origin check.
+    'https://dolelma.org',
+]))
 
 # Throttle counters and step-up codes live in Redis; with REDIS_URL unset the
 # base default (localhost) would silently give every worker its own nothing.
