@@ -1232,7 +1232,8 @@ class RequestPayoutGatewayTest(APITestCase):
     modempay_service directly."""
 
     def setUp(self):
-        self.owner = User.objects.create_user(email='fundraiser@example.com', password='pass')
+        # Payouts need an approved ID (security plan D2), so this owner has one.
+        self.owner = User.objects.create_user(email='fundraiser@example.com', password='pass', is_verified=True)
         self.campaign = make_campaign(owner=self.owner, raised=Decimal('500.00'))
 
     @patch('services.modempay_service.request_disbursement')

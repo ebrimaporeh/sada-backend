@@ -4,6 +4,7 @@ from . import views
 urlpatterns = [
     path('gateways/', views.GatewayListView.as_view(), name='gateway-list'),
     path('payouts/', views.PayoutRequestView.as_view(), name='payout-request'),
+    path('campaigns/<uuid:campaign_id>/payout-eligibility/', views.PayoutEligibilityView.as_view(), name='payout-eligibility'),
     # Must come before the <slug:slug>/ catch-all below, or it'd swallow this.
     path('payouts/fee-preview/', views.PayoutFeePreviewView.as_view(), name='payout-fee-preview'),
     path('payouts/<slug:slug>/', views.MyCampaignPayoutListView.as_view(), name='campaign-payouts'),

@@ -10,6 +10,7 @@ from .serializers import (
     PayoutCreateSerializer, PayoutSerializer, PayoutFeePreviewSerializer, PlatformSettingsSerializer,
 )
 import services.payment_service as payment_service
+from throttling.base import PayoutThrottle
 import services.audit_service as audit_service
 from apps.audit.models import AuditLog
 
@@ -28,6 +29,7 @@ class GatewayListView(APIView):
 
 class PayoutRequestView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PayoutThrottle]
 
     @extend_schema(summary='Request a payout for a campaign', request=PayoutCreateSerializer, responses={201: PayoutSerializer})
     def post(self, request):
@@ -40,6 +42,17 @@ class PayoutRequestView(APIView):
         )
         out = PayoutSerializer(payout)
         return payment_service.success_response({'payout': out.data}, status_code=status.HTTP_201_CREATED)
+
+
+class PayoutEligibilityView(APIView):
+    """Read-only: can this campaign pay out right now, and if not why.
+    Lets the withdrawal screen explain a block up front instead of after the
+    owner fills in the form. request_payout re-checks everything itself."""
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary='Can this campaign withdraw funds right now?', responses={200: None})
+    def get(self, request, campaign_id):
+        return payment_service.success_response(payment_service.get_payout_eligibility(request.user, campaign_id))
 
 
 class PayoutFeePreviewView(APIView):

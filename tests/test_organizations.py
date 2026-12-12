@@ -675,6 +675,9 @@ class CampaignOrganizationPermissionTest(APITestCase):
 class PayoutOrganizationPermissionTest(APITestCase):
     def setUp(self):
         self.owner, self.org = make_org_and_owner()
+        # Org campaigns pay out only once the organization is verified (security plan D2).
+        self.org.is_verified = True
+        self.org.save(update_fields=['is_verified'])
 
     @patch('services.modempay_service.request_disbursement')
     @patch('services.modempay_service.get_balance')

@@ -292,6 +292,7 @@ class AdminCampaignSerializer(serializers.ModelSerializer):
             'owner_id', 'owner_email', 'owner_name', 'owner_phone', 'owner_joined_at',
             'story', 'beneficiary', 'beneficiary_relationship', 'deadline',
             'short_description', 'rejection_reason', 'admin_notes',
+            'payout_hold', 'payout_hold_reason',
             'total_withdrawn', 'available_balance',
             'reports_count', 'pending_reports_count',
             'approved_at', 'completed_at', 'created_at', 'updated_at',

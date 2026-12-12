@@ -37,6 +37,23 @@ class RegisterThrottle(_DevBypassAnonThrottle):
     rate = '10/hour'
 
 
+class _DevBypassUserThrottle(UserRateThrottle):
+    """Per-user counterpart of _DevBypassAnonThrottle (no-op when DEBUG is on)."""
+
+    def allow_request(self, request, view):
+        if settings.DEBUG:
+            return True
+        return super().allow_request(request, view)
+
+
+class PayoutThrottle(_DevBypassUserThrottle):
+    # Payout requests are rare and move real money; a handful an hour per
+    # account is generous for legitimate use and caps what a stolen session
+    # can drain per hour while the other payout gates are being checked.
+    scope = 'payout'
+    rate = '5/hour'
+
+
 class DonationCreateThrottle(_DevBypassAnonThrottle):
     scope = 'donation_create'
     rate = '20/hour'

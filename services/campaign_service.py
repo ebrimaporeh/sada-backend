@@ -1,11 +1,13 @@
 import logging
 import random
 import uuid
+from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 from django.db import models, transaction
 from django.shortcuts import get_object_or_404
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.exceptions import ValidationError as DRFValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -244,12 +246,17 @@ def toggle_pause_campaign(user, slug):
     from apps.campaigns.models import Campaign
     from apps.organizations.permissions import OrganizationPermission
     campaign = get_owner_campaign(user, slug, required_permission=OrganizationPermission.PAUSE_RESUME_CAMPAIGN)
+    # Owners flip only ACTIVE <-> PAUSED. SUSPENDED is an admin decision and
+    # only admin_action('unsuspend') lifts it -- before PAUSED existed an
+    # owner pause *was* SUSPENDED, so an owner could undo a real suspension.
     if campaign.status == Campaign.Status.ACTIVE:
-        campaign.status = Campaign.Status.SUSPENDED
-    elif campaign.status == Campaign.Status.SUSPENDED:
+        campaign.status = Campaign.Status.PAUSED
+    elif campaign.status == Campaign.Status.PAUSED:
         campaign.status = Campaign.Status.ACTIVE
+    elif campaign.status == Campaign.Status.SUSPENDED:
+        raise PermissionDenied('This campaign was suspended by an administrator and can only be reinstated by them.')
     else:
-        raise ValueError('Only active or paused campaigns can be toggled.')
+        raise DRFValidationError('Only active or paused campaigns can be toggled.')
     campaign.save(update_fields=['status'])
     return campaign
 
@@ -467,11 +474,42 @@ def create_campaign_report(campaign, user, reason, description, reporter_name=''
         )
         created = True
 
+    # Only a signed-in reporter freezes payouts. An anonymous report still
+    # lands in the admin queue, but anyone could file those in bulk to lock a
+    # campaign's money, so it can't trigger the hold on its own.
+    if user:
+        _hold_payouts_for_report(campaign, report, user)
+
     if created:
         from emails.tasks import send_new_report_notification_task
         send_new_report_notification_task.delay(str(report.id))
 
     return report
+
+
+def _hold_payouts_for_report(campaign, report, reporter):
+    """An open report freezes payouts until an admin looks at it. Only an
+    admin releases the hold (admin_action 'release_payouts') -- resolving or
+    dismissing the report does not, since a report can be dismissed in bulk
+    and the hold may also have been placed for a different reason. Conditional
+    UPDATE so it can't race request_payout's select_for_update() and never
+    overwrites an admin's own hold reason."""
+    from apps.campaigns.models import Campaign
+    import services.audit_service as audit_service
+    from apps.audit.models import AuditLog
+
+    reason = f'Automatic: campaign reported ({report.get_reason_display()}); awaiting admin review.'
+    changed = Campaign.objects.filter(pk=campaign.pk, payout_hold=False).update(
+        payout_hold=True, payout_hold_reason=reason,
+    )
+    if changed:
+        campaign.payout_hold, campaign.payout_hold_reason = True, reason
+        audit_service.log(
+            None, AuditLog.Action.CAMPAIGN_PAYOUT_HOLD_SET, campaign,
+            f'Payouts held on campaign "{campaign.title}" after a report was filed',
+            actor_name='System (report filed)',
+            metadata={'report_id': str(report.id), 'reason': report.reason},
+        )
 
 
 def get_all_campaigns(params=None):
@@ -510,6 +548,7 @@ def get_public_platform_stats():
     ever_public = [
         Campaign.Status.ACTIVE, Campaign.Status.APPROVED,
         Campaign.Status.COMPLETED, Campaign.Status.EXPIRED, Campaign.Status.SUSPENDED,
+        Campaign.Status.PAUSED,
     ]
     campaigns = Campaign.objects.filter(status__in=ever_public)
 
@@ -622,6 +661,29 @@ def admin_action(campaign_id, action, reason, admin_user, notes=''):
         )
         send_campaign_suspended_email_task.delay(str(campaign.owner_id), str(campaign.id), reason, notes)
         send_campaign_suspended_sms_task.delay(str(campaign.id), reason)
+    elif action == 'unsuspend':
+        if campaign.status != Campaign.Status.SUSPENDED:
+            raise DRFValidationError('Only suspended campaigns can be unsuspended.')
+        campaign.status = Campaign.Status.ACTIVE
+        campaign.rejection_reason = ''
+        campaign.save(update_fields=['status', 'rejection_reason', 'updated_at'])
+        Notification.objects.create(
+            user=campaign.owner,
+            notification_type=Notification.Type.CAMPAIGN_APPROVED,
+            title='Campaign Reinstated',
+            message=f'Your campaign "{campaign.title}" has been reinstated and is live again.',
+            link=f'/campaigns/{campaign.slug}',
+        )
+    elif action == 'hold_payouts':
+        # Independent of status: a held campaign keeps taking donations, it
+        # just can't pay out until an admin releases it.
+        campaign.payout_hold = True
+        campaign.payout_hold_reason = (reason or '').strip() or 'Placed on hold by an administrator.'
+        campaign.save(update_fields=['payout_hold', 'payout_hold_reason', 'updated_at'])
+    elif action == 'release_payouts':
+        campaign.payout_hold = False
+        campaign.payout_hold_reason = ''
+        campaign.save(update_fields=['payout_hold', 'payout_hold_reason', 'updated_at'])
     elif action == 'submit':
         campaign.status = Campaign.Status.PENDING
         campaign.save()
@@ -635,6 +697,14 @@ def change_campaign_status(campaign_id, new_status, reason=''):
     from apps.campaigns.models import Campaign
     from apps.notifications.models import Notification
     from emails.tasks import send_campaign_status_update_email_task
+
+    # The admin endpoint hands this whatever string the client sent -- refuse
+    # anything that isn't a real status so a typo (or a status this code
+    # doesn't know) can never be written to the row.
+    if new_status not in Campaign.Status.values:
+        raise DRFValidationError(
+            {'status': f'"{new_status}" is not a valid campaign status. Valid statuses: {", ".join(Campaign.Status.values)}.'}
+        )
 
     campaign = get_object_or_404(Campaign, pk=campaign_id)
     old_status = campaign.status

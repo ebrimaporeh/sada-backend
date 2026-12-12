@@ -188,17 +188,17 @@ class TogglePauseCampaignTest(APITestCase):
     def setUp(self):
         self.owner = User.objects.create_user(email='pauser@example.com', password='pass')
 
-    def test_active_toggles_to_suspended_and_back(self):
+    def test_active_toggles_to_paused_and_back(self):
         campaign = make_campaign(owner=self.owner, status=Campaign.Status.ACTIVE)
         toggled = campaign_service.toggle_pause_campaign(self.owner, campaign.slug)
-        self.assertEqual(toggled.status, Campaign.Status.SUSPENDED)
+        self.assertEqual(toggled.status, Campaign.Status.PAUSED)
 
         toggled_again = campaign_service.toggle_pause_campaign(self.owner, campaign.slug)
         self.assertEqual(toggled_again.status, Campaign.Status.ACTIVE)
 
     def test_pending_campaign_cannot_be_toggled(self):
         campaign = make_campaign(owner=self.owner, status=Campaign.Status.PENDING)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValidationError):
             campaign_service.toggle_pause_campaign(self.owner, campaign.slug)
 
 

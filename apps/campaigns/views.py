@@ -442,7 +442,7 @@ class AdminCampaignActionView(APIView):
     permission_classes = [HasResourceAccess]
     required_resource = Resource.CAMPAIGNS_MODERATE
 
-    @extend_schema(summary='[Admin] Approve, reject, or suspend a campaign')
+    @extend_schema(summary='[Admin] Approve, reject, suspend, unsuspend, or hold/release payouts for a campaign')
     def post(self, request, pk, action):
         reason = request.data.get('reason', '')
         notes = request.data.get('notes', '')
@@ -451,6 +451,9 @@ class AdminCampaignActionView(APIView):
             'approve': AuditLog.Action.CAMPAIGN_PUBLISHED,
             'reject': AuditLog.Action.CAMPAIGN_REJECTED,
             'suspend': AuditLog.Action.CAMPAIGN_UNPUBLISHED,
+            'unsuspend': AuditLog.Action.CAMPAIGN_UNSUSPENDED,
+            'hold_payouts': AuditLog.Action.CAMPAIGN_PAYOUT_HOLD_SET,
+            'release_payouts': AuditLog.Action.CAMPAIGN_PAYOUT_HOLD_CLEARED,
         }.get(action)
         if audit_action:
             verb = AuditLog.VERBS[audit_action]
@@ -516,7 +519,13 @@ class AdminCampaignStatusChangeView(APIView):
         if not new_status:
             return campaign_service.error_response('Status is required')
 
+        old_status = Campaign.objects.filter(pk=pk).values_list('status', flat=True).first()
         campaign = campaign_service.change_campaign_status(pk, new_status, reason)
+        audit_service.log(
+            request.user, AuditLog.Action.CAMPAIGN_STATUS_CHANGED, campaign,
+            f'{request.user.full_name} changed campaign "{campaign.title}" from {old_status} to {campaign.status}',
+            metadata={k: v for k, v in {'from': old_status, 'to': campaign.status, 'reason': reason}.items() if v},
+        )
         out = AdminCampaignSerializer(campaign, context={'request': request})
         return campaign_service.success_response(
             {'campaign': out.data},

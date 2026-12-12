@@ -36,6 +36,9 @@ class Campaign(BaseModel):
         PENDING = 'pending', 'Pending Review'
         APPROVED = 'approved', 'Approved'
         ACTIVE = 'active', 'Active'
+        # Owner-initiated, reversible by the owner (see toggle_pause_campaign).
+        # Distinct from SUSPENDED, which only an admin can lift.
+        PAUSED = 'paused', 'Paused'
         COMPLETED = 'completed', 'Completed'
         EXPIRED = 'expired', 'Expired'
         REJECTED = 'rejected', 'Rejected'
@@ -110,6 +113,11 @@ class Campaign(BaseModel):
     # file about *why* a suspension decision was made beyond the owner-facing
     # reason.
     admin_notes = models.TextField(blank=True)
+    # Blocks payouts only (donations and visibility are untouched). Set by
+    # an admin, or automatically when a CampaignReport is filed; only an admin
+    # clears it. payout_hold_reason is staff-only context, never shown to owners.
+    payout_hold = models.BooleanField(default=False)
+    payout_hold_reason = models.TextField(blank=True)
     approved_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
 

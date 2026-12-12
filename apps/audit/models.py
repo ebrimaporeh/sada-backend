@@ -34,6 +34,10 @@ class AuditLog(BaseModel):
         CAMPAIGN_REJECTED = 'campaign.rejected', 'Rejected Campaign'
         CAMPAIGN_COMPLETED = 'campaign.completed', 'Completed Campaign'
         CAMPAIGN_EXPIRED = 'campaign.expired', 'Expired Campaign'
+        CAMPAIGN_STATUS_CHANGED = 'campaign.status_changed', 'Changed Campaign Status'
+        CAMPAIGN_UNSUSPENDED = 'campaign.unsuspended', 'Unsuspended Campaign'
+        CAMPAIGN_PAYOUT_HOLD_SET = 'campaign.payout_hold_set', 'Placed Payout Hold'
+        CAMPAIGN_PAYOUT_HOLD_CLEARED = 'campaign.payout_hold_cleared', 'Cleared Payout Hold'
         # Moderation
         REPORT_STATUS_CHANGED = 'report.status_changed', 'Updated Report'
         VERIFICATION_APPROVED = 'verification.approved', 'Approved Verification'
@@ -70,6 +74,10 @@ class AuditLog(BaseModel):
         Action.CAMPAIGN_REJECTED: 'rejected',
         Action.CAMPAIGN_COMPLETED: 'completed',
         Action.CAMPAIGN_EXPIRED: 'expired',
+        Action.CAMPAIGN_STATUS_CHANGED: 'updated',
+        Action.CAMPAIGN_UNSUSPENDED: 'unsuspended',
+        Action.CAMPAIGN_PAYOUT_HOLD_SET: 'held',
+        Action.CAMPAIGN_PAYOUT_HOLD_CLEARED: 'released',
         Action.REPORT_STATUS_CHANGED: 'updated',
         Action.VERIFICATION_APPROVED: 'approved',
         Action.VERIFICATION_REJECTED: 'rejected',

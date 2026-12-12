@@ -96,6 +96,71 @@ def preview_payout_fees(amount, provider):
     }
 
 
+def get_payout_block_reasons(campaign):
+    """Why this campaign can't pay out right now, as a list of
+    {'code', 'message'} (empty means it can). Shared by request_payout (which
+    enforces it under the campaign row lock) and the read-only eligibility
+    endpoint, so what the UI explains is exactly what the server will refuse.
+
+    - status: only ACTIVE, PAUSED, COMPLETED and EXPIRED campaigns pay out. An
+      owner pausing a campaign stops donations, not the owner's right to
+      their own money; DRAFT/PENDING/APPROVED/REJECTED/SUSPENDED never do.
+    - payout_hold: an admin hold, or one set automatically by a report.
+      The hold's reason is staff-only and deliberately not echoed here.
+    - verification: individual campaigns need the owner's approved ID,
+      organization campaigns need the organization's approved verification.
+      Which one is named in `target` so the UI can send people to the right form.
+    """
+    from apps.campaigns.models import Campaign
+
+    allowed = {
+        Campaign.Status.ACTIVE, Campaign.Status.PAUSED,
+        Campaign.Status.COMPLETED, Campaign.Status.EXPIRED,
+    }
+    reasons = []
+    if campaign.status not in allowed:
+        reasons.append({
+            'code': 'campaign_status',
+            'message': f'Payouts are not available while a campaign is {campaign.get_status_display().lower()}.',
+        })
+    if campaign.payout_hold:
+        reasons.append({
+            'code': 'payout_hold',
+            'message': 'Payouts for this campaign are on hold while it is under review. Please contact support.',
+        })
+    if campaign.organization_id is not None and campaign.organization is not None:
+        if not campaign.organization.is_verified:
+            reasons.append({
+                'code': 'verification_required', 'target': 'organization',
+                'message': "Your organization must be verified before it can withdraw funds.",
+            })
+    elif not campaign.owner.is_verified:
+        reasons.append({
+            'code': 'verification_required', 'target': 'user',
+            'message': 'Verify your identity before withdrawing funds.',
+        })
+    return reasons
+
+
+def get_payout_eligibility(user, campaign_id):
+    from django.http import Http404
+    from apps.campaigns.models import Campaign
+    from apps.organizations.permissions import OrganizationPermission
+    from services.organization_service import check_campaign_access
+
+    campaign = Campaign.objects.select_related('owner', 'organization').filter(pk=campaign_id).first()
+    if campaign is None:
+        raise Http404('Campaign not found.')
+    check_campaign_access(user, campaign, OrganizationPermission.WITHDRAW_FUNDS)
+    reasons = get_payout_block_reasons(campaign)
+    verification = next((r for r in reasons if r['code'] == 'verification_required'), None)
+    return {
+        'can_withdraw': not reasons,
+        'reasons': [{'code': r['code'], 'message': r['message']} for r in reasons],
+        'verification_target': verification['target'] if verification else None,
+    }
+
+
 @transaction.atomic
 def request_payout(user, validated_data):
     from apps.campaigns.models import Campaign
@@ -113,6 +178,12 @@ def request_payout(user, validated_data):
         from django.http import Http404
         raise Http404('Campaign not found.')
     check_campaign_access(user, campaign, OrganizationPermission.WITHDRAW_FUNDS)
+
+    # Checked on the locked row, so a hold placed (or a status change made)
+    # a moment ago can't be raced past by a request already in flight.
+    block_reasons = get_payout_block_reasons(campaign)
+    if block_reasons:
+        raise ValidationError(' '.join(r['message'] for r in block_reasons))
 
     # Sum all active (non-failed, non-cancelled) payouts against this campaign
     active_statuses = [Payout.Status.PENDING, Payout.Status.PROCESSING, Payout.Status.COMPLETED]
