@@ -11,8 +11,7 @@ THROTTLE_BYPASS = False
 
 # SEC-13: never serve the admin at the guessable /admin/. Set ADMIN_URL_PATH to
 # an unguessable path to enable it; unset (or 'admin') leaves it switched off.
-if ADMIN_URL_PATH.strip('/') == 'admin':
-    ADMIN_URL_PATH = ''
+ADMIN_URL_PATH = normalize_admin_url_path(ADMIN_URL_PATH, production=True)
 
 # ─── Private ID-document storage ─────────────────────────────────────────────
 

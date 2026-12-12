@@ -59,23 +59,13 @@ class AdminPathTests(TestCase):
             self.assertEqual(self.client.get('/admin/login/').status_code, 404)
             self.assertEqual(self.client.get('/ops-secret/login/').status_code, 200)
 
-    def test_production_settings_switch_admin_off_unless_path_changed(self):
-        import os, subprocess, sys
-        code = 'from django.conf import settings; print(repr(settings.ADMIN_URL_PATH))'
-        base_env = {**os.environ, 'DJANGO_SETTINGS_MODULE': 'settings.production', 'DEBUG': 'False',
-                    'SUPABASE_VERIFICATION_BUCKET': 'x', 'CLOUDFLARE_ORIGIN_SECRET': 'c' * 40, 'SECRET_KEY': 'k' * 50}
-
-        def run(**extra):
-            env = {**base_env, **extra}
-            env.pop('ADMIN_URL_PATH', None) if 'ADMIN_URL_PATH' not in extra else None
-            return subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, cwd=os.getcwd())
-
-        unset = run()
-        self.assertIn("''", unset.stdout, unset.stderr)
-        default = run(ADMIN_URL_PATH='admin')
-        self.assertIn("''", default.stdout, default.stderr)
-        custom = run(ADMIN_URL_PATH='/ops-9f3k/')
-        self.assertIn("'ops-9f3k/'", custom.stdout, custom.stderr)
+    def test_path_normalization_and_production_hardening(self):
+        from settings.base import normalize_admin_url_path as norm
+        self.assertEqual(norm('/ops-9f3k/'), 'ops-9f3k/')
+        self.assertEqual(norm('admin'), 'admin/')  # dev keeps the default
+        self.assertEqual(norm('admin', production=True), '')
+        self.assertEqual(norm('', production=True), '')
+        self.assertEqual(norm('/ops-9f3k/', production=True), 'ops-9f3k/')
 
 
 @PLAIN_STATIC

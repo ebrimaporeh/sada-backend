@@ -399,8 +399,14 @@ MODEMPAY_WEBHOOK_SECRET = config('MODEMPAY_WEBHOOK_SECRET', default='')
 MODEMPAY_MERCHANT_ID = config('MODEMPAY_MERCHANT_ID', default='')
 # Where the Django admin is mounted (SEC-13). Moved off the default /admin/;
 # normalized to 'some/path/'. Empty disables the admin route entirely.
-ADMIN_URL_PATH = config('ADMIN_URL_PATH', default='admin').strip().strip('/')
-ADMIN_URL_PATH = f'{ADMIN_URL_PATH}/' if ADMIN_URL_PATH else ''
+def normalize_admin_url_path(raw, production=False):
+    path = (raw or '').strip().strip('/')
+    if production and path == 'admin':
+        path = ''  # production never serves the guessable default
+    return f'{path}/' if path else ''
+
+
+ADMIN_URL_PATH = normalize_admin_url_path(config('ADMIN_URL_PATH', default='admin'))
 
 DEMO_MODE = config('DEMO_MODE', default=True, cast=bool)
 
